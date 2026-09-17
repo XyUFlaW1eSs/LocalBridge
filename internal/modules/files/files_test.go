@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -912,7 +913,7 @@ func TestReceiveHTTPRejectsTraversalAndBadRanges(t *testing.T) {
 		t.Fatalf("receive page failed: err=%v status=%d", err, receivePage.StatusCode)
 	}
 	receiveHTML := readBody(receivePage)
-	if !strings.Contains(receiveHTML, "Idempotency-Key") || strings.Contains(receiveHTML, "await file.arrayBuffer()") {
+	if !strings.Contains(receiveHTML, "Idempotency-Key") || !strings.Contains(receiveHTML, "session_id") || !strings.Contains(receiveHTML, "sessionBatch") || !strings.Contains(receiveHTML, "await sendFile(file,batch.id)") || strings.Contains(receiveHTML, "await file.arrayBuffer()") {
 		t.Fatal("receive page does not expose resumable upload behavior without whole-file hashing")
 	}
 	remote := httptest.NewRequest(http.MethodGet, "/api/v1/files/shares", nil)
@@ -1083,6 +1084,281 @@ func TestReceiveApprovalWorkflow(t *testing.T) {
 	response, retried := create("approval-2")
 	if response.StatusCode != http.StatusAccepted || retried.Status != uploadStatusPending || retried.ID == rejected.ID {
 		t.Fatalf("rejected upload was not restartable: status=%d upload=%#v", response.StatusCode, retried)
+	}
+}
+
+func TestReceiveSessionIdentityAndLegacyMigration(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	create := func(name, key, sessionID string) (Upload, int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"name": name, "size": 4, "session_id": sessionID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/receive/"+receiver.Token+"/uploads", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Idempotency-Key", key)
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		var upload Upload
+		if response.Code == http.StatusCreated || response.Code == http.StatusAccepted {
+			if err := json.Unmarshal(response.Body.Bytes(), &upload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return upload, response.Code
+	}
+
+	first, status := create("one.txt", "session-a-one", "batch-a")
+	if status != http.StatusCreated || first.SessionID != "batch-a" {
+		t.Fatalf("first session upload status=%d upload=%#v", status, first)
+	}
+	second, status := create("two.txt", "session-a-two", "batch-a")
+	if status != http.StatusCreated || second.SessionID != first.SessionID {
+		t.Fatalf("same-batch upload status=%d upload=%#v", status, second)
+	}
+	other, status := create("three.txt", "session-b-one", "batch-b")
+	if status != http.StatusCreated || other.SessionID == first.SessionID {
+		t.Fatalf("different-batch upload status=%d upload=%#v", status, other)
+	}
+	if _, status := create("invalid.txt", "session-invalid", "../bad"); status != http.StatusBadRequest {
+		t.Fatalf("invalid session id status=%d", status)
+	}
+	conflict, status := create("one-retry.txt", "session-a-one", "batch-b")
+	if status != http.StatusBadRequest || conflict.ID != "" {
+		t.Fatalf("idempotency session conflict status=%d upload=%#v", status, conflict)
+	}
+	retry, status := create("one-retry.txt", "session-a-one", "")
+	if status != http.StatusCreated || retry.ID != first.ID || retry.SessionID != first.SessionID {
+		t.Fatalf("idempotent retry changed session identity status=%d upload=%#v", status, retry)
+	}
+
+	if _, err := store.Upload(first.ID, receiver.Token, 0, 4, []byte("data"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	pending, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "pending.txt", 1, "", "session-pending", "batch-a", false, time.Now().UTC())
+	if err != nil || !created || pending.Status != uploadStatusPending || pending.SessionID != "batch-a" {
+		t.Fatalf("pending upload lost session identity: upload=%#v created=%v err=%v", pending, created, err)
+	}
+	receives := store.ListReceives()
+	if len(receives) != 1 || receives[0].SessionID != first.SessionID {
+		t.Fatalf("completed receive did not inherit session identity: %#v", receives)
+	}
+	listedRequest := httptest.NewRequest(http.MethodGet, "/api/v1/files/receives", nil)
+	listedRequest.RemoteAddr = "127.0.0.1:1234"
+	listed := httptest.NewRecorder()
+	mux.ServeHTTP(listed, listedRequest)
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"session_id":"batch-a"`) || strings.Contains(listed.Body.String(), cfg.ReceiveDir) || strings.Contains(listed.Body.String(), receiver.Token) {
+		t.Fatalf("receive management response leaked protected data: status=%d body=%s", listed.Code, listed.Body.String())
+	}
+
+	reloaded, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, ok := reloaded.GetUpload(first.ID)
+	persistedPending, pendingOK := reloaded.GetUpload(pending.ID)
+	if !ok || persisted.SessionID != first.SessionID || !pendingOK || persistedPending.SessionID != "batch-a" {
+		t.Fatalf("session identity did not survive restart: %#v ok=%v", persisted, ok)
+	}
+
+	data, err := os.ReadFile(cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state fileState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Receives {
+		if state.Receives[i].UploadID == first.ID {
+			state.Receives[i].SessionID = ""
+		}
+	}
+	legacyData, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.StorePath, legacyData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reloadedRecord, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if records := reloadedRecord.ListReceives(); len(records) != 1 || records[0].SessionID != first.SessionID {
+		t.Fatalf("receive record did not inherit upload session during migration: %#v", records)
+	}
+
+	data, err = os.ReadFile(cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Uploads {
+		if state.Uploads[i].ID == first.ID {
+			state.Uploads[i].SessionID = ""
+		}
+	}
+	for i := range state.Receives {
+		if state.Receives[i].UploadID == first.ID {
+			state.Receives[i].SessionID = ""
+		}
+	}
+	legacyData, err = json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.StorePath, legacyData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacyStore, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyUpload, ok := legacyStore.GetUpload(first.ID)
+	legacyRecords := legacyStore.ListReceives()
+	if !ok || legacyUpload.SessionID != fallbackSessionID(first.ID) || len(legacyRecords) != 1 || legacyRecords[0].SessionID != fallbackSessionID(first.ID) {
+		t.Fatalf("legacy session fallback was not stable: upload=%#v records=%#v", legacyUpload, legacyRecords)
+	}
+}
+
+func TestLegacyReceiveRecordPathMigrationAndSafeDelete(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, err := store.CreateUpload(receiver.Token, "legacy.txt", 4, "", "legacy-path", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Upload(upload.ID, receiver.Token, 0, 4, []byte("data"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	records := store.ListReceives()
+	if len(records) != 1 || records[0].Path == "" {
+		t.Fatalf("completed receive was not created: %#v", records)
+	}
+	recordID := records[0].ID
+	expectedPath := store.finalPath(upload.ID, upload.Name)
+	if records[0].Path != expectedPath {
+		t.Fatalf("unexpected final path: got=%q want=%q", records[0].Path, expectedPath)
+	}
+
+	data, err := os.ReadFile(cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state fileState
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Receives {
+		if state.Receives[i].UploadID == upload.ID {
+			state.Receives[i].Path = ""
+		}
+	}
+	legacyData, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.StorePath, legacyData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, ok := reloaded.GetUpload(upload.ID)
+	if !ok || recovered.Status != uploadStatusDone {
+		t.Fatalf("legacy upload was not retained: %#v ok=%v", recovered, ok)
+	}
+	recoveredRecords := reloaded.ListReceives()
+	if len(recoveredRecords) != 1 || recoveredRecords[0].Path != expectedPath {
+		t.Fatalf("legacy receive path was not reconstructed: %#v want=%q", recoveredRecords, expectedPath)
+	}
+	persistedData, err := os.ReadFile(cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persistedState fileState
+	if err := json.Unmarshal(persistedData, &persistedState); err != nil {
+		t.Fatal(err)
+	}
+	if len(persistedState.Receives) != 1 || persistedState.Receives[0].Path != expectedPath {
+		t.Fatalf("reconstructed receive path was not persisted: %#v", persistedState.Receives)
+	}
+	if err := reloaded.DeleteReceive(recordID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(expectedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DeleteReceive did not remove reconstructed file: err=%v", err)
+	}
+
+	missing, err := reloaded.CreateUpload(receiver.Token, "missing.txt", 4, "", "missing-path", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.Upload(missing.ID, receiver.Token, 0, 4, []byte("data"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := reloaded.finalPath(missing.ID, missing.Name)
+	if err := os.WriteFile(missingPath, []byte("bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Receives {
+		if state.Receives[i].UploadID == missing.ID {
+			state.Receives[i].Path = ""
+		}
+	}
+	legacyData, err = json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.StorePath, legacyData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	safeFailure, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var missingRecord ReceiveRecord
+	for _, record := range safeFailure.ListReceives() {
+		if record.UploadID == missing.ID {
+			missingRecord = record
+		}
+	}
+	if missingRecord.ID == "" || missingRecord.Path != "" {
+		t.Fatalf("mismatched historical file became operable: %#v", missingRecord)
+	}
+	if _, err := os.Stat(missingPath); err != nil {
+		t.Fatalf("mismatched candidate file unexpectedly disappeared: %v", err)
 	}
 }
 

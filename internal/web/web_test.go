@@ -48,7 +48,8 @@ func TestEmbeddedGUIResources(t *testing.T) {
 		"/api/v1/files/receivers/active/qr",
 		"/api/v1/files/receivers/active/qr.png",
 		"class=\"receive-link\"",
-		"state.uploads.filter(u=>u.status!=='completed')",
+		"receiveGroups()",
+		"data-open-session",
 	} {
 		if !strings.Contains(content, required) {
 			t.Fatalf("embedded GUI is missing receive workflow contract %q", required)

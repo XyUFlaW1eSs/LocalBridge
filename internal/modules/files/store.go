@@ -24,6 +24,7 @@ const (
 	stateVersion       = 1
 	maxStateBytes      = 32 * 1024 * 1024
 	maxUploadChunkSize = 16 * 1024 * 1024
+	maxSessionIDLength = 128
 )
 
 type Store struct {
@@ -403,6 +404,13 @@ func (s *Store) CreateUpload(token, name string, size int64, expectedHash, idemp
 // returned boolean is true only when a new record was created, allowing callers
 // to publish one receive-request event across idempotent retries.
 func (s *Store) CreateUploadWithApproval(token, name string, size int64, expectedHash, idempotencyKey string, autoAccept bool, now time.Time) (Upload, bool, error) {
+	return s.CreateUploadWithApprovalAndSession(token, name, size, expectedHash, idempotencyKey, "", autoAccept, now)
+}
+
+// CreateUploadWithApprovalAndSession is the session-aware upload creation
+// path. The legacy method above remains available for clients that do not
+// provide a session identity.
+func (s *Store) CreateUploadWithApprovalAndSession(token, name string, size int64, expectedHash, idempotencyKey, sessionID string, autoAccept bool, now time.Time) (Upload, bool, error) {
 	receiver, ok := s.Receiver(token, now)
 	if !ok {
 		return Upload{}, false, os.ErrNotExist
@@ -420,6 +428,10 @@ func (s *Store) CreateUploadWithApproval(token, name string, size int64, expecte
 	if err := validateIdempotencyKey(idempotencyKey); err != nil {
 		return Upload{}, false, err
 	}
+	if err := validateSessionID(sessionID); err != nil {
+		return Upload{}, false, err
+	}
+	requestedSessionID := sessionID
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -431,7 +443,7 @@ func (s *Store) CreateUploadWithApproval(token, name string, size int64, expecte
 	if autoAccept {
 		status = uploadStatusActive
 	}
-	upload := Upload{ID: id, ReceiverID: receiver.ID, Name: name, Size: size, SHA256: expectedHash, Status: status, CreatedAt: now, UpdatedAt: now}
+	upload := Upload{ID: id, ReceiverID: receiver.ID, SessionID: sessionID, Name: name, Size: size, SHA256: expectedHash, Status: status, CreatedAt: now, UpdatedAt: now}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var releasedID string
@@ -439,6 +451,9 @@ func (s *Store) CreateUploadWithApproval(token, name string, size int64, expecte
 	if idempotencyKey != "" {
 		for existingID, existing := range s.uploads {
 			if existing.ReceiverID == receiver.ID && existing.IdempotencyKey == idempotencyKey {
+				if requestedSessionID != "" && existing.SessionID != requestedSessionID {
+					return Upload{}, false, errors.New("idempotency key is already bound to another session")
+				}
 				if existing.Status == uploadStatusFailed || existing.Status == uploadStatusRejected {
 					releasedID = existingID
 					released = existing
@@ -450,6 +465,10 @@ func (s *Store) CreateUploadWithApproval(token, name string, size int64, expecte
 			}
 		}
 	}
+	if sessionID == "" {
+		sessionID = fallbackSessionID(id)
+	}
+	upload.SessionID = sessionID
 	if s.reservedBytesLocked()+size > s.cfg.MaxTotalBytes {
 		if releasedID != "" {
 			s.uploads[releasedID] = released
@@ -623,7 +642,7 @@ func (s *Store) Upload(id, token string, start, total int64, data []byte, now ti
 		completed := now
 		upload.Status = uploadStatusDone
 		upload.CompletedAt = &completed
-		s.receives[id] = ReceiveRecord{ID: id, UploadID: id, Name: upload.Name, Size: upload.Size, SHA256: digest, Path: finalPath, CreatedAt: upload.CreatedAt, CompletedAt: &completed}
+		s.receives[id] = ReceiveRecord{ID: id, UploadID: id, SessionID: upload.SessionID, Name: upload.Name, Size: upload.Size, SHA256: digest, Path: finalPath, CreatedAt: upload.CreatedAt, CompletedAt: &completed}
 	}
 	s.uploads[id] = upload
 	if err := s.saveLocked(); err != nil {
@@ -780,21 +799,50 @@ func (s *Store) load() error {
 			s.receivers[receiver.ID] = receiver
 		}
 	}
+	migrationChanged := false
+	uploadSessions := make(map[string]string, len(state.Uploads))
+	uploadsByID := make(map[string]Upload, len(state.Uploads))
 	for _, upload := range state.Uploads {
 		if validID(upload.ID) && validID(upload.ReceiverID) {
+			if upload.SessionID == "" {
+				upload.SessionID = fallbackSessionID(upload.ID)
+				migrationChanged = true
+			} else if err := validateSessionID(upload.SessionID); err != nil {
+				return fmt.Errorf("invalid upload session id %s: %w", upload.ID, err)
+			}
 			s.uploads[upload.ID] = upload
+			uploadSessions[upload.ID] = upload.SessionID
+			uploadsByID[upload.ID] = upload
 		}
 	}
 	for _, record := range state.Receives {
-		if validID(record.ID) && validID(record.UploadID) && s.safeReceivePath(record.Path) {
-			s.receives[record.ID] = record
+		if validID(record.ID) && validID(record.UploadID) {
+			var upload *Upload
+			if value, ok := uploadsByID[record.UploadID]; ok {
+				upload = &value
+			}
+			restoredPath := s.restoreReceivePath(record, upload)
+			if record.Path != restoredPath {
+				record.Path = restoredPath
+				migrationChanged = true
+			}
+			if record.SessionID == "" {
+				record.SessionID = uploadSessions[record.UploadID]
+				if record.SessionID == "" {
+					record.SessionID = fallbackSessionID(record.UploadID)
+				}
+				migrationChanged = true
+			} else if err := validateSessionID(record.SessionID); err != nil {
+				return fmt.Errorf("invalid receive session id %s: %w", record.ID, err)
+			}
+			s.receives[record.ID] = ReceiveRecord{ID: record.ID, UploadID: record.UploadID, SessionID: record.SessionID, Name: record.Name, Size: record.Size, SHA256: record.SHA256, Path: record.Path, CreatedAt: record.CreatedAt, CompletedAt: record.CompletedAt}
 		}
 	}
 	changed, err := s.recoverUploads()
 	if err != nil {
 		return err
 	}
-	if changed {
+	if migrationChanged || changed {
 		if err := s.saveLocked(); err != nil {
 			return fmt.Errorf("persist recovered uploads: %w", err)
 		}
@@ -896,7 +944,7 @@ func (s *Store) recoverUploads() (bool, error) {
 		upload.CompletedAt = &completed
 		upload.UpdatedAt = now
 		s.uploads[id] = upload
-		s.receives[id] = ReceiveRecord{ID: id, UploadID: id, Name: upload.Name, Size: upload.Size, SHA256: digest, Path: candidate, CreatedAt: upload.CreatedAt, CompletedAt: &completed}
+		s.receives[id] = ReceiveRecord{ID: id, UploadID: id, SessionID: upload.SessionID, Name: upload.Name, Size: upload.Size, SHA256: digest, Path: candidate, CreatedAt: upload.CreatedAt, CompletedAt: &completed}
 		changed = true
 	}
 	return changed, nil
@@ -914,7 +962,7 @@ func (s *Store) saveLocked() error {
 		state.Uploads = append(state.Uploads, upload)
 	}
 	for _, record := range s.receives {
-		state.Receives = append(state.Receives, record)
+		state.Receives = append(state.Receives, storedReceiveRecord{ID: record.ID, UploadID: record.UploadID, SessionID: record.SessionID, Name: record.Name, Size: record.Size, SHA256: record.SHA256, Path: record.Path, CreatedAt: record.CreatedAt, CompletedAt: record.CompletedAt})
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
@@ -1025,6 +1073,35 @@ func (s *Store) sharePath(id, name string) string {
 func (s *Store) finalPath(id, name string) string {
 	base := filepath.Base(name)
 	return filepath.Join(s.receiveDir, id+"-"+base)
+}
+
+// restoreReceivePath derives the only path that a historical receive record
+// may regain: the current store's final path for its validated upload ID and
+// cleaned filename. A path from old JSON is never trusted as the source of the
+// candidate, and a missing or mismatched file leaves the record non-operable.
+func (s *Store) restoreReceivePath(record storedReceiveRecord, upload *Upload) string {
+	name := record.Name
+	expectedSize := record.Size
+	if upload != nil {
+		if upload.Name == "" || upload.Size != record.Size {
+			return ""
+		}
+		name = upload.Name
+		expectedSize = upload.Size
+	}
+	name, err := safeName(name)
+	if err != nil || expectedSize < 0 {
+		return ""
+	}
+	candidate := s.finalPath(record.UploadID, name)
+	if !s.safeReceivePath(candidate) {
+		return ""
+	}
+	info, err := os.Stat(candidate)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != expectedSize {
+		return ""
+	}
+	return candidate
 }
 
 func (s *Store) safeReceivePath(path string) bool {
@@ -1167,6 +1244,27 @@ func validateIdempotencyKey(value string) error {
 		return errors.New("idempotency key is invalid")
 	}
 	return nil
+}
+
+func validateSessionID(value string) error {
+	if value == "" {
+		return nil
+	}
+	if len(value) < 3 || len(value) > maxSessionIDLength {
+		return fmt.Errorf("session id must be between 3 and %d bytes", maxSessionIDLength)
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':' {
+			continue
+		}
+		return errors.New("session id contains invalid characters")
+	}
+	return nil
+}
+
+func fallbackSessionID(uploadID string) string {
+	return "legacy-" + uploadID
 }
 
 func constantTokenEqual(left, right string) bool {

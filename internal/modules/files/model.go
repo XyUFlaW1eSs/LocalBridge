@@ -54,6 +54,7 @@ type Upload struct {
 	ID             string     `json:"id"`
 	ReceiverID     string     `json:"receiver_id"`
 	IdempotencyKey string     `json:"idempotency_key,omitempty"`
+	SessionID      string     `json:"session_id"`
 	Name           string     `json:"name"`
 	Size           int64      `json:"size"`
 	SHA256         string     `json:"sha256,omitempty"`
@@ -68,10 +69,25 @@ type Upload struct {
 type ReceiveRecord struct {
 	ID          string     `json:"id"`
 	UploadID    string     `json:"upload_id"`
+	SessionID   string     `json:"session_id"`
 	Name        string     `json:"name"`
 	Size        int64      `json:"size"`
 	SHA256      string     `json:"sha256"`
 	Path        string     `json:"-"`
+	CreatedAt   time.Time  `json:"created_at"`
+	CompletedAt *time.Time `json:"completed_at"`
+}
+
+// storedReceiveRecord keeps the receive path in the private files state while
+// ReceiveRecord continues to redact it from management and public JSON.
+type storedReceiveRecord struct {
+	ID          string     `json:"id"`
+	UploadID    string     `json:"upload_id"`
+	SessionID   string     `json:"session_id"`
+	Name        string     `json:"name"`
+	Size        int64      `json:"size"`
+	SHA256      string     `json:"sha256"`
+	Path        string     `json:"path,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	CompletedAt *time.Time `json:"completed_at"`
 }
@@ -93,9 +109,9 @@ type storedShare struct {
 }
 
 type fileState struct {
-	Version   int             `json:"version"`
-	Shares    []storedShare   `json:"shares"`
-	Receivers []Receiver      `json:"receivers"`
-	Uploads   []Upload        `json:"uploads"`
-	Receives  []ReceiveRecord `json:"receives"`
+	Version   int                   `json:"version"`
+	Shares    []storedShare         `json:"shares"`
+	Receivers []Receiver            `json:"receivers"`
+	Uploads   []Upload              `json:"uploads"`
+	Receives  []storedReceiveRecord `json:"receives"`
 }
