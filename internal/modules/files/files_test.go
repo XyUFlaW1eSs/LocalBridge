@@ -933,6 +933,35 @@ func TestReceiveHTTPRejectsTraversalAndBadRanges(t *testing.T) {
 	if !strings.Contains(receiveHTML, "Idempotency-Key") || !strings.Contains(receiveHTML, "session_id") || !strings.Contains(receiveHTML, "sessionBatch") || !strings.Contains(receiveHTML, "await sendFile(file,batch.id)") || strings.Contains(receiveHTML, "await file.arrayBuffer()") {
 		t.Fatal("receive page does not expose resumable upload behavior without whole-file hashing")
 	}
+	for _, fragment := range []string{
+		"const memoryStorage=new Map()",
+		"function storageGet(key)",
+		"function storageSet(key,value)",
+		"function storageRemove(key)",
+		"typeof localStorage!=='undefined'",
+		"typeof TextEncoder!=='undefined'",
+		"typeof crypto==='undefined'||!crypto.subtle||typeof crypto.subtle.digest!=='function'",
+		"catch(error){return ''}",
+		"function stableHash128(value)",
+		"lb-fallback128-",
+		"return digest?'lb-'+digest:'lb-fallback128-'",
+		"return hex32(h1)+hex32(h2)+hex32(h3)+hex32(h4)",
+		"const saved=storageGet(storageKey)",
+		"storageSet(storageKey,upload.id)",
+		"storageRemove(storageKey)",
+	} {
+		if !strings.Contains(receiveHTML, fragment) {
+			t.Fatalf("receive page upload compatibility contract is missing %q", fragment)
+		}
+	}
+	uploadKeyStart := strings.Index(receiveHTML, "async function uploadKey(file)")
+	randomStart := strings.Index(receiveHTML, "function randomHex(length)")
+	if uploadKeyStart < 0 || randomStart <= uploadKeyStart || strings.Contains(receiveHTML[uploadKeyStart:randomStart], "crypto.subtle") || strings.Contains(receiveHTML, "const saved=localStorage.getItem") || strings.Contains(receiveHTML, "localStorage.setItem(storageKey,upload.id)") {
+		t.Fatal("receive page still uses unprotected per-file Web Crypto or storage access")
+	}
+	if strings.Contains(receiveHTML, "hex32(h1^h2^h3^h4)+hex32(h2^h1)+hex32(h3^h1)+hex32(h4^h1)") {
+		t.Fatal("receive page fallback hash still has a fixed XOR relationship between output words")
+	}
 	remote := httptest.NewRequest(http.MethodGet, "/api/v1/files/shares", nil)
 	remote.RemoteAddr = "192.168.1.77:54321"
 	remoteRecorder := httptest.NewRecorder()
@@ -1157,9 +1186,12 @@ func TestReceiveSessionIdentityAndLegacyMigration(t *testing.T) {
 	if status != http.StatusBadRequest || conflict.ID != "" {
 		t.Fatalf("idempotency session conflict status=%d upload=%#v", status, conflict)
 	}
-	retry, status := create("one-retry.txt", "session-a-one", "")
+	retry, status := create("one.txt", "session-a-one", "batch-a")
 	if status != http.StatusCreated || retry.ID != first.ID || retry.SessionID != first.SessionID {
 		t.Fatalf("idempotent retry changed session identity status=%d upload=%#v", status, retry)
+	}
+	if legacyConflict, status := create("one.txt", "session-a-one", ""); status != http.StatusBadRequest || legacyConflict.ID != "" {
+		t.Fatalf("legacy empty session reused an explicit-session upload status=%d upload=%#v", status, legacyConflict)
 	}
 
 	if _, err := store.Upload(first.ID, receiver.Token, 0, 4, []byte("data"), time.Now().UTC()); err != nil {
@@ -1251,6 +1283,105 @@ func TestReceiveSessionIdentityAndLegacyMigration(t *testing.T) {
 	legacyRecords := legacyStore.ListReceives()
 	if !ok || legacyUpload.SessionID != fallbackSessionID(first.ID) || len(legacyRecords) != 1 || legacyRecords[0].SessionID != fallbackSessionID(first.ID) {
 		t.Fatalf("legacy session fallback was not stable: upload=%#v records=%#v", legacyUpload, legacyRecords)
+	}
+}
+
+func TestUploadIdempotencyRequiresMatchingMetadata(t *testing.T) {
+	store, err := NewStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	hash := strings.Repeat("a", 64)
+	first, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, " report 中文.txt ", 10, hash, "metadata-key", "batch-a", true, now)
+	if err != nil || !created {
+		t.Fatalf("create initial upload: upload=%#v created=%v err=%v", first, created, err)
+	}
+	retry, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "report 中文.txt", 10, hash, "metadata-key", "batch-a", true, now)
+	if err != nil || created || retry.ID != first.ID {
+		t.Fatalf("matching idempotent retry did not return the existing upload: upload=%#v created=%v err=%v", retry, created, err)
+	}
+	legacyAgainstExplicit, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "report 中文.txt", 10, hash, "metadata-key", "", true, now)
+	if err == nil || err.Error() != "idempotency key conflicts with an existing upload" || created || legacyAgainstExplicit.ID != "" {
+		t.Fatalf("legacy empty session unexpectedly reused an explicit-session upload: upload=%#v created=%v err=%v", legacyAgainstExplicit, created, err)
+	}
+
+	for _, test := range []struct {
+		name      string
+		fileName  string
+		size      int64
+		hash      string
+		sessionID string
+	}{
+		{name: "name", fileName: "other.txt", size: 10, hash: hash, sessionID: "batch-a"},
+		{name: "size", fileName: "report 中文.txt", size: 11, hash: hash, sessionID: "batch-a"},
+		{name: "hash", fileName: "report 中文.txt", size: 10, hash: strings.Repeat("b", 64), sessionID: "batch-a"},
+		{name: "hash empty", fileName: "report 中文.txt", size: 10, hash: "", sessionID: "batch-a"},
+		{name: "session", fileName: "report 中文.txt", size: 10, hash: hash, sessionID: "batch-b"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			upload, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, test.fileName, test.size, test.hash, "metadata-key", test.sessionID, true, now)
+			if err == nil || err.Error() != "idempotency key conflicts with an existing upload" || created || upload.ID != "" {
+				t.Fatalf("conflicting %s metadata was not rejected generically: upload=%#v created=%v err=%v", test.name, upload, created, err)
+			}
+		})
+	}
+
+	legacy, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "legacy.txt", 3, "", "legacy-key", "", true, now)
+	if err != nil || !created || !strings.HasPrefix(legacy.SessionID, "legacy-") {
+		t.Fatalf("create legacy upload: upload=%#v created=%v err=%v", legacy, created, err)
+	}
+	legacyRetry, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "legacy.txt", 3, "", "legacy-key", "", true, now)
+	if err != nil || created || legacyRetry.ID != legacy.ID {
+		t.Fatalf("legacy retry conflicted with its server fallback session: upload=%#v created=%v err=%v", legacyRetry, created, err)
+	}
+	explicitAgainstLegacy, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "legacy.txt", 3, "", "legacy-key", "batch-explicit", true, now)
+	if err == nil || err.Error() != "idempotency key conflicts with an existing upload" || created || explicitAgainstLegacy.ID != "" {
+		t.Fatalf("explicit session unexpectedly reused a legacy upload: upload=%#v created=%v err=%v", explicitAgainstLegacy, created, err)
+	}
+	exactLegacySession, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "legacy.txt", 3, "", "legacy-key", legacy.SessionID, true, now)
+	if err != nil || created || exactLegacySession.ID != legacy.ID {
+		t.Fatalf("exact explicit legacy session did not reuse its upload: upload=%#v created=%v err=%v", exactLegacySession, created, err)
+	}
+}
+
+func TestFailedAndRejectedUploadsReleaseIdempotencyKeys(t *testing.T) {
+	store, err := NewStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+
+	rejected, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "rejected.txt", 4, "", "released-rejected", "batch-old", false, now)
+	if err != nil || !created {
+		t.Fatalf("create rejected candidate: upload=%#v created=%v err=%v", rejected, created, err)
+	}
+	if _, err := store.RejectUpload(rejected.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	rejectedRetry, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "replacement.txt", 2, "", "released-rejected", "batch-new", true, now)
+	if err != nil || !created || rejectedRetry.ID == rejected.ID {
+		t.Fatalf("rejected upload did not release its key: upload=%#v created=%v err=%v", rejectedRetry, created, err)
+	}
+
+	failed, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "failed.txt", 4, strings.Repeat("0", 64), "released-failed", "batch-old", true, now)
+	if err != nil || !created {
+		t.Fatalf("create failed candidate: upload=%#v created=%v err=%v", failed, created, err)
+	}
+	if _, err := store.Upload(failed.ID, receiver.Token, 0, 4, []byte("data"), now); err == nil {
+		t.Fatal("expected hash mismatch to fail the upload")
+	}
+	failedRetry, created, err := store.CreateUploadWithApprovalAndSession(receiver.Token, "replacement.bin", 2, "", "released-failed", "batch-new", true, now)
+	if err != nil || !created || failedRetry.ID == failed.ID {
+		t.Fatalf("failed upload did not release its key: upload=%#v created=%v err=%v", failedRetry, created, err)
 	}
 }
 
