@@ -43,9 +43,21 @@ The root agent is responsible for:
 
 There may be only ONE active subagent in this workspace.
 
+The only permitted custom subagent is defined by:
+
+`.codex/agents/programmer.toml`
+
 The subagent must be named:
 
 **程序开发工程师**
+
+The root agent must use this configured custom agent for implementation work.
+
+Do not spawn a generic implementation agent as a substitute when the configured
+程序开发工程师 agent is available.
+
+Do not override the configured model or reasoning effort for 程序开发工程师
+unless the user explicitly requests a change.
 
 Its role is:
 
