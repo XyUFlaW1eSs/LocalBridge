@@ -22,12 +22,15 @@ type Module struct {
 }
 
 func New(cfg config.SettingsConfig, logger *slog.Logger) (*Module, error) {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	store, err := NewStore(cfg.StorePath)
 	if err != nil {
 		return nil, err
 	}
-	if logger == nil {
-		logger = slog.Default()
+	if recovery := store.RecoveryState(); recovery.Recovered {
+		logger.Warn("settings store recovered", "reason", recovery.Reason)
 	}
 	return &Module{store: store, logger: logger}, nil
 }

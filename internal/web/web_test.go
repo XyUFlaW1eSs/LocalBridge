@@ -55,4 +55,17 @@ func TestEmbeddedGUIResources(t *testing.T) {
 			t.Fatalf("embedded GUI is missing receive workflow contract %q", required)
 		}
 	}
+	confirm := strings.Index(content, "window.confirm('")
+	reset := strings.Index(content, "/api/v1/settings/reset")
+	if confirm < 0 || reset < 0 || confirm > reset {
+		t.Fatal("settings reset must confirm before calling the reset API")
+	}
+	if !strings.Contains(content, "return;try{state.settings=await api('/api/v1/settings/reset'") {
+		t.Fatal("settings reset cancellation must return before the reset API call")
+	}
+	for _, phrase := range []string{"关闭开机自启", "Explorer 集成", "恢复其他默认项"} {
+		if !strings.Contains(content, phrase) {
+			t.Fatalf("settings reset confirmation is missing %q", phrase)
+		}
+	}
 }

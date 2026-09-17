@@ -2,7 +2,7 @@
 
 ## Current Phase
 
-Phase 2 — Complete Core Product Functionality.
+Phase 3 — Complete Windows Integration.
 
 The initial repository audit was performed against commit `e86770d` on 2026-09-17. Existing planning, sprint, roadmap, and status documents were not used as completion evidence. The classifications below are based on current source code, fresh automated tests, build output, script inspection, and limited executable smoke checks.
 
@@ -16,6 +16,7 @@ The initial repository audit was performed against commit `e86770d` on 2026-09-1
 | Upload approval and automatic receive policy | Completed | Pending/approve/reject and auto-accept paths are implemented without blocking an HTTP handler and covered by tests. |
 | File/path safety baseline | Completed | Capability-scoped lookup, filename validation, traversal rejection, non-symlink source checks, receive-directory containment, file-count/size quotas, and relevant tests are present. |
 | Settings persistence baseline | Completed | Versioned JSON storage, defaults, updates, reset, and listeners are implemented and the normal persistence/reset path is tested. |
+| Settings resilience and reset safety | Completed | The GUI confirms broad reset; reset persists defaults before notifying Windows-integration listeners. Malformed, oversized, and unsupported-version state is preserved in a private diagnostic backup before defaults are atomically installed, while ordinary I/O failures remain fatal. Windows and non-Windows replacement paths compile, and focused recovery/failure tests pass. |
 | LAN-reachable public addressing | Completed | Deterministic interface discovery excludes unusable addresses, deprioritizes virtual/VPN adapters, supports persisted explicit selection with safe fallback, and constructs canonical share/receive URLs independently of the request Host. Focused tests cover IPv4/IPv6, forged Host, QR JSON/PNG, persistence, fallback, and no-address behavior. |
 | Mobile share page | Completed | The session page lists all files, provides no-JavaScript open/download links, safely previews approved raster/video types, preserves attachment downloads and Range/HEAD semantics, and offers URL-based system sharing only as progressive enhancement. Active content such as HTML/SVG is not served inline. |
 | Mobile upload entry | Completed | The Windows receive view ensures and reuses one active receiver, displays its canonical LAN URL and offline QR code, hides capability tokens as standalone fields, handles no-LAN state explicitly, and avoids duplicate rendering of completed uploads. |
@@ -25,7 +26,7 @@ The initial repository audit was performed against commit `e86770d` on 2026-09-1
 
 ## In Progress
 
-Settings resilience: require confirmation before broad reset and recover safely from malformed persisted settings without losing the corrupt input needed for diagnosis.
+Explorer integration correctness: align the required `通过 Su~ 分享` shell action and make running/not-running handoff reliably single-instance for one or many Unicode Windows paths.
 
 ## Remaining Work
 
@@ -40,7 +41,7 @@ Settings resilience: require confirmation before broad reset and recover safely 
 | Mobile share page | Completed | Lists every session file with MIME/size, safe image/video presentation, open/download fallbacks, and progressive URL sharing. Browser/iPhone media and share interaction still requires hardware E2E verification. |
 | Mobile upload page | Partially completed | Multi-file sequential upload, progress, approval polling, local resume state, and chunk resume exist. Browser/mobile runtime verification is still missing. |
 | Receive records | Completed | Windows displays a reusable upload QR/URL, groups one mobile multi-selection under a persistent expandable session, keeps pending/failed controls within that session, and avoids duplicate completed rows. Real-device UI verification remains outstanding. |
-| Settings behavior | Partially completed | Required toggles and LAN address selection exist and persist. Reset lacks a confirmation step; malformed settings currently fail application initialization instead of recovering safely. Receive directory is not user-selectable. |
+| Settings behavior | Partially completed | Required toggles and LAN address selection persist; broad reset is confirmed, safely persisted, and notifies integration listeners. Malformed/oversized/future state recovers through a preserved diagnostic backup. Receive directory is not yet user-selectable, and real registry reconciliation still needs Windows smoke verification. |
 | Security validation | Partially completed | Transfer/path/token protections, Host-independent public URLs, and many security tests exist. Browser security headers/origin protection are not on `main`; an incomplete unreviewed patch remains in orphan worktree `e03a`. |
 
 ### Windows integration
@@ -70,27 +71,26 @@ Repository/documentation cleanup remains last, after functionality, stabilizatio
 
 ## Known Issues
 
-1. Restoring all settings does not ask for confirmation.
-2. Malformed settings JSON prevents startup.
-3. Explorer context-menu wording does not match the product requirement.
-4. Download-complete notification semantics are not implemented; current send notification means share creation.
-5. The former `e03a` browser-security changes are preserved as an unapplied `handoff-artifact` stash and are not accepted code.
-6. The main worktree contains a pre-existing uncommitted `.gitignore` change; it is preserved as user-owned work.
+1. Explorer context-menu wording does not match the product requirement.
+2. Running/not-running Explorer handoff does not yet have explicit single-instance race control or a real Explorer smoke test.
+3. Download-complete notification semantics are not implemented; current send notification means share creation.
+4. The former `e03a` browser-security changes are preserved as an unapplied `handoff-artifact` stash and are not accepted code.
+5. The main worktree contains a pre-existing uncommitted `.gitignore` change; it is preserved as user-owned work.
 
 ## Verification State
 
 - Git: `main`; no additional local branches. The only preserved user-owned worktree change is `.gitignore`.
-- Tests: focused network/settings/files/app/web tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64.
+- Tests: focused network/settings/files/app/web tests, settings recovery/failure/reset-listener tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64.
 - Lint/vet: `scripts/lint.ps1` passed; `scripts/build.ps1` also passed `go vet ./...`.
-- Build: official Windows build succeeded after the receive-session implementation.
+- Build: official Windows build succeeded after settings recovery. The settings package also compiled as a Linux/amd64 test binary to verify the non-Windows replacement implementation.
 - Executable smoke: `-version` and `-check-config -config configs/config.example.yaml` succeeded with redacted effective configuration output.
 - Runtime GUI smoke: not yet completed. A different installed LocalBridge executable is currently running on port 8899, and no Playwright package is installed in this repository.
 - Release verification: not run/accepted; current release workflow and `dist` contents require correction later.
 
 ## Current Task
 
-程序开发工程师: harden settings reset and malformed-settings recovery, including explicit GUI confirmation and verifiable reset notification for Windows integration reconciliation.
+程序开发工程师: correct Explorer shell integration and implement a race-safe single-instance share handoff for one or many Windows paths, with focused automated tests.
 
 ## Next Task
 
-Correct and verify Windows integration behavior: required Explorer wording, single-instance handoff, registry enable/disable, tray behavior, and notification semantics.
+Verify and correct tray/close-to-tray behavior and explicit shutdown cleanup on Windows.
