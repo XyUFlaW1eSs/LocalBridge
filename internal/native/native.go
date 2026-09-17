@@ -58,13 +58,18 @@ func New(cfg Config, logger *slog.Logger) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &Module{backend: impl, settings: cfg.Settings, logger: logger, bus: cfg.Bus}
-	cfg.Settings.AddListener(func(value settings.Settings) {
-		if err := m.backend.ApplySettings(value); err != nil {
-			logger.Error("native settings synchronization failed", "error", err)
-		}
+	return newModule(cfg.Settings, cfg.Bus, logger, impl), nil
+}
+
+func newModule(store *settings.Store, bus *eventbus.Bus, logger *slog.Logger, impl backend) *Module {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	m := &Module{backend: impl, settings: store, logger: logger, bus: bus}
+	store.AddApplier(func(_, next settings.Settings) error {
+		return m.backend.ApplySettings(next)
 	})
-	return m, nil
+	return m
 }
 
 func (m *Module) Name() string { return "native" }

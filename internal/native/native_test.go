@@ -15,8 +15,11 @@ import (
 )
 
 type fakeRegistry struct {
-	values  map[string]map[string]string
-	deleted []string
+	values   map[string]map[string]string
+	deleted  []string
+	failKey  string
+	failName string
+	failOnce bool
 }
 
 func newFakeRegistry() *fakeRegistry {
@@ -24,12 +27,32 @@ func newFakeRegistry() *fakeRegistry {
 }
 
 func (r *fakeRegistry) SetString(key, name, value string) error {
+	if r.failOnce && key == r.failKey && name == r.failName {
+		r.failOnce = false
+		return errors.New("injected registry failure")
+	}
 	if r.values[key] == nil {
 		r.values[key] = make(map[string]string)
 	}
 	r.values[key][name] = value
 	return nil
 }
+
+type registrySettingsBackend struct {
+	registry   Registry
+	executable string
+	configPath string
+	applyCalls int
+}
+
+func (b *registrySettingsBackend) ApplySettings(value settings.Settings) error {
+	b.applyCalls++
+	return SyncRegistry(b.registry, b.executable, b.configPath, value)
+}
+func (b *registrySettingsBackend) Start(context.Context) error              { return nil }
+func (b *registrySettingsBackend) Stop(context.Context) error               { return nil }
+func (b *registrySettingsBackend) Notify(eventbus.Event, settings.Settings) {}
+func (b *registrySettingsBackend) OpenGUI(string) error                     { return nil }
 
 func (r *fakeRegistry) DeleteValue(key, name string) error {
 	values, ok := r.values[key]
@@ -86,6 +109,34 @@ func TestSyncRegistryEnablesAndDisablesNativeIntegrations(t *testing.T) {
 	}
 	if _, ok := reg.values[explorerMenuKey]; ok {
 		t.Fatal("Explorer menu key survived disable")
+	}
+}
+
+func TestNativeSettingsApplierRollsBackPartialRegistryUpdate(t *testing.T) {
+	store, err := settings.NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := newFakeRegistry()
+	backend := &registrySettingsBackend{registry: reg, executable: `C:\Program Files\LocalBridge\localbridge.exe`, configPath: `C:\Users\me\config.json`}
+	module := newModule(store, nil, nil, backend)
+	value := settings.Defaults()
+	value.AutoStart = true
+	value.ExplorerContextMenu = true
+	reg.failKey = explorerMenuKey
+	reg.failName = "Icon"
+	reg.failOnce = true
+	if _, err := store.Set(value); err == nil {
+		t.Fatal("partial registry update unexpectedly succeeded")
+	}
+	if store.Get() != settings.Defaults() || len(reg.values[autoStartKey]) != 0 || len(reg.values[explorerKey]) != 0 || len(reg.values[explorerMenuKey]) != 0 {
+		t.Fatalf("registry transaction did not restore old state: settings=%#v registry=%#v", store.Get(), reg.values)
+	}
+	if err := module.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if backend.applyCalls != 3 {
+		t.Fatalf("startup reconciliation did not run after transaction rollback: apply calls=%d", backend.applyCalls)
 	}
 }
 

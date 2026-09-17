@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,13 +20,21 @@ type RecoveryState struct {
 	Reason    string
 }
 
+// Applier synchronizes an external representation with a settings
+// transition. When a transaction must be rolled back, the arguments are
+// supplied in reverse order.
+type Applier func(previous, next Settings) error
+
 type Store struct {
 	path           string
 	mu             sync.RWMutex
 	value          Settings
+	appliers       []Applier
 	listeners      []func(Settings)
 	recovery       RecoveryState
 	recoveryBackup func([]byte) error
+	persist        func(Settings) error
+	logger         *slog.Logger
 }
 
 func NewStore(path string) (*Store, error) {
@@ -36,7 +45,8 @@ func newStore(path string, recoveryBackup func([]byte) error) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("settings store path must not be empty")
 	}
-	s := &Store{path: path, value: Defaults(), recoveryBackup: recoveryBackup}
+	s := &Store{path: path, value: Defaults(), recoveryBackup: recoveryBackup, logger: slog.Default()}
+	s.persist = s.saveValue
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -69,17 +79,50 @@ func (s *Store) AddListener(listener func(Settings)) {
 	s.mu.Unlock()
 }
 
+// AddApplier registers an external settings integration. Appliers run in
+// registration order while Set/Reset holds the store transaction lock.
+func (s *Store) AddApplier(applier Applier) {
+	if applier == nil {
+		return
+	}
+	s.mu.Lock()
+	s.appliers = append(s.appliers, applier)
+	s.mu.Unlock()
+}
+
+// SetLogger supplies the structured logger used for rollback failures. The
+// logger receives errors only; settings values and filesystem paths are not
+// included by this store.
+func (s *Store) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s.mu.Lock()
+	s.logger = logger
+	s.mu.Unlock()
+}
+
 func (s *Store) Set(value Settings) (Settings, error) {
 	value.Version = version
 	s.mu.Lock()
-	old := s.value
-	s.value = value
-	if err := s.saveLocked(); err != nil {
-		s.value = old
-		s.mu.Unlock()
-		return Settings{}, err
-	}
+	previous := s.value
+	appliers := append([]Applier(nil), s.appliers...)
 	listeners := append([]func(Settings){}, s.listeners...)
+	applied := make([]Applier, 0, len(appliers))
+	for _, applier := range appliers {
+		applied = append(applied, applier)
+		if err := applier(previous, value); err != nil {
+			transactionErr := joinTransactionErrors(err, s.rollbackLocked(applied, value, previous))
+			s.mu.Unlock()
+			return Settings{}, transactionErr
+		}
+	}
+	if err := s.persistValue(value); err != nil {
+		transactionErr := joinTransactionErrors(err, s.rollbackLocked(applied, value, previous))
+		s.mu.Unlock()
+		return Settings{}, transactionErr
+	}
+	s.value = value
 	s.mu.Unlock()
 	for _, listener := range listeners {
 		listener(value)
@@ -88,6 +131,33 @@ func (s *Store) Set(value Settings) (Settings, error) {
 }
 
 func (s *Store) Reset() (Settings, error) { return s.Set(Defaults()) }
+
+func (s *Store) persistValue(value Settings) error {
+	if s.persist == nil {
+		return s.saveValue(value)
+	}
+	return s.persist(value)
+}
+
+func (s *Store) rollbackLocked(appliers []Applier, next, previous Settings) error {
+	var rollbackErr error
+	for index := len(appliers) - 1; index >= 0; index-- {
+		if err := appliers[index](next, previous); err != nil {
+			rollbackErr = errors.Join(rollbackErr, err)
+		}
+	}
+	if rollbackErr != nil && s.logger != nil {
+		s.logger.Error("settings transaction rollback failed", "error", rollbackErr)
+	}
+	return rollbackErr
+}
+
+func joinTransactionErrors(primary, rollback error) error {
+	if rollback == nil {
+		return primary
+	}
+	return errors.Join(primary, fmt.Errorf("settings transaction rollback: %w", rollback))
+}
 
 func (s *Store) load() error {
 	file, err := os.Open(s.path)
@@ -211,7 +281,7 @@ func (s *Store) backupInvalid(data []byte) error {
 func (s *Store) save() error { s.mu.Lock(); defer s.mu.Unlock(); return s.saveLocked() }
 
 func (s *Store) saveLocked() error {
-	return s.saveValue(s.value)
+	return s.persistValue(s.value)
 }
 
 func (s *Store) saveValue(value Settings) error {

@@ -29,6 +29,7 @@ func New(cfg config.SettingsConfig, logger *slog.Logger) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
+	store.SetLogger(logger)
 	if recovery := store.RecoveryState(); recovery.Recovered {
 		logger.Warn("settings store recovered", "reason", recovery.Reason)
 	}

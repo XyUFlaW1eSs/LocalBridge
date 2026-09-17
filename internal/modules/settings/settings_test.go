@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
@@ -229,5 +232,236 @@ func TestSettingsHTTPAndRemoteBoundary(t *testing.T) {
 	mux.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("local settings update status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestSettingsTransactionSuccessAndReset(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var transitions []string
+	var order []string
+	store.AddApplier(func(previous, next Settings) error {
+		order = append(order, "apply")
+		transitions = append(transitions, fmt.Sprintf("%v->%v", previous.AutoStart, next.AutoStart))
+		return nil
+	})
+	store.persist = func(value Settings) error {
+		order = append(order, "persist")
+		return store.saveValue(value)
+	}
+	var listenerCalls int
+	store.AddListener(func(Settings) { listenerCalls++; order = append(order, "listener") })
+	value := Defaults()
+	value.AutoStart = true
+	if _, err := store.Set(value); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(transitions, ",") != "false->true,true->false" || strings.Join(order, ",") != "apply,persist,listener,apply,persist,listener" || listenerCalls != 2 || store.Get() != Defaults() {
+		t.Fatalf("successful settings transaction state: transitions=%v order=%v listeners=%d value=%#v", transitions, order, listenerCalls, store.Get())
+	}
+}
+
+func TestSettingsApplierFailureLeavesPersistedAndMemoryState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("injected applier failure")
+	store.AddApplier(func(_, next Settings) error {
+		if next.AutoStart {
+			return failure
+		}
+		return nil
+	})
+	listenerCalls := 0
+	store.AddListener(func(Settings) { listenerCalls++ })
+	value := Defaults()
+	value.AutoStart = true
+	if _, err := store.Set(value); !errors.Is(err, failure) {
+		t.Fatalf("unexpected applier error: %v", err)
+	}
+	if store.Get() != Defaults() || listenerCalls != 0 {
+		t.Fatalf("failed applier changed store: value=%#v listeners=%d", store.Get(), listenerCalls)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, original) {
+		t.Fatal("failed applier changed settings file")
+	}
+}
+
+func TestSettingsAppliersRollbackInReverseIncludingFailure(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, name := range []string{"a", "b", "c"} {
+		name := name
+		store.AddApplier(func(_, next Settings) error {
+			if next.AutoStart {
+				calls = append(calls, name+"+")
+				if name == "c" {
+					return errors.New("third applier failed")
+				}
+				return nil
+			}
+			calls = append(calls, name+"-")
+			return nil
+		})
+	}
+	value := Defaults()
+	value.AutoStart = true
+	if _, err := store.Set(value); err == nil {
+		t.Fatal("failed applier transaction unexpectedly succeeded")
+	}
+	if strings.Join(calls, ",") != "a+,b+,c+,c-,b-,a-" {
+		t.Fatalf("unexpected applier order: %v", calls)
+	}
+	if store.Get() != Defaults() {
+		t.Fatalf("rollback changed in-memory settings: %#v", store.Get())
+	}
+}
+
+func TestSettingsPersistenceFailureRollsBackExternalState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("injected persistence failure")
+	store.persist = func(Settings) error { return failure }
+	var calls []string
+	store.AddApplier(func(_, next Settings) error {
+		if next.AutoStart {
+			calls = append(calls, "apply")
+		} else {
+			calls = append(calls, "rollback")
+		}
+		return nil
+	})
+	listenerCalls := 0
+	store.AddListener(func(Settings) { listenerCalls++ })
+	value := Defaults()
+	value.AutoStart = true
+	if _, err := store.Set(value); !errors.Is(err, failure) {
+		t.Fatalf("unexpected persistence error: %v", err)
+	}
+	if strings.Join(calls, ",") != "apply,rollback" || store.Get() != Defaults() || listenerCalls != 0 {
+		t.Fatalf("persistence rollback state: calls=%v value=%#v listeners=%d", calls, store.Get(), listenerCalls)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, original) {
+		t.Fatal("persistence failure changed settings file")
+	}
+}
+
+func TestSettingsRollbackFailureJoinsAndLogsErrors(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary := errors.New("primary persistence failure")
+	rollback := errors.New("rollback failure")
+	store.persist = func(Settings) error { return primary }
+	store.AddApplier(func(_, next Settings) error {
+		if next.AutoStart {
+			return nil
+		}
+		return rollback
+	})
+	var logs bytes.Buffer
+	store.SetLogger(slog.New(slog.NewTextHandler(&logs, nil)))
+	value := Defaults()
+	value.AutoStart = true
+	_, err = store.Set(value)
+	if !errors.Is(err, primary) || !errors.Is(err, rollback) {
+		t.Fatalf("transaction errors were not joined: %v", err)
+	}
+	if !strings.Contains(logs.String(), "settings transaction rollback failed") || !strings.Contains(logs.String(), "rollback failure") {
+		t.Fatalf("rollback failure was not logged: %s", logs.String())
+	}
+}
+
+func TestSettingsTransactionsSerializeConcurrentSets(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	active, maximum := 0, 0
+	store.AddApplier(func(_, _ Settings) error {
+		mu.Lock()
+		active++
+		if active > maximum {
+			maximum = active
+		}
+		runtime.Gosched()
+		active--
+		mu.Unlock()
+		return nil
+	})
+	var wait sync.WaitGroup
+	for index := 0; index < 16; index++ {
+		wait.Add(1)
+		go func(index int) {
+			defer wait.Done()
+			value := Defaults()
+			value.AutoStart = index%2 == 0
+			if _, err := store.Set(value); err != nil {
+				t.Errorf("concurrent Set failed: %v", err)
+			}
+		}(index)
+	}
+	wait.Wait()
+	if maximum != 1 {
+		t.Fatalf("settings appliers ran concurrently: maximum=%d", maximum)
+	}
+}
+
+func TestSettingsHTTPApplierFailureUsesGenericError(t *testing.T) {
+	module, err := New(config.SettingsConfig{StorePath: filepath.Join(t.TempDir(), "settings.json")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module.store.AddApplier(func(_, _ Settings) error { return errors.New("C:\\secret\\registry path") })
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	body, _ := json.Marshal(Settings{Version: version, AutoStart: true})
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/settings", bytes.NewReader(body))
+	request.RemoteAddr = "127.0.0.1:1234"
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Request-ID", "request-123")
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusInternalServerError || !strings.Contains(recorder.Body.String(), "failed to persist settings") || !strings.Contains(recorder.Body.String(), "request-123") || strings.Contains(recorder.Body.String(), "registry path") {
+		t.Fatalf("settings applier error was exposed: status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	reset := httptest.NewRequest(http.MethodPost, "/api/v1/settings/reset", nil)
+	reset.RemoteAddr = "127.0.0.1:1234"
+	reset.Header.Set("X-Request-ID", "request-reset")
+	resetRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(resetRecorder, reset)
+	if resetRecorder.Code != http.StatusInternalServerError || !strings.Contains(resetRecorder.Body.String(), "failed to reset settings") || !strings.Contains(resetRecorder.Body.String(), "request-reset") || strings.Contains(resetRecorder.Body.String(), "registry path") {
+		t.Fatalf("settings reset applier error was exposed: status=%d body=%s", resetRecorder.Code, resetRecorder.Body.String())
 	}
 }
