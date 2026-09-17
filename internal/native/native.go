@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
@@ -35,11 +36,15 @@ type backend interface {
 }
 
 type Module struct {
-	backend  backend
-	settings *settings.Store
-	logger   *slog.Logger
-	bus      *eventbus.Bus
-	cancel   context.CancelFunc
+	backend    backend
+	settings   *settings.Store
+	logger     *slog.Logger
+	bus        *eventbus.Bus
+	lifecycle  sync.Mutex
+	mu         sync.Mutex
+	started    bool
+	cancel     context.CancelFunc
+	notifyDone chan struct{}
 }
 
 func New(cfg Config, logger *slog.Logger) (*Module, error) {
@@ -67,31 +72,86 @@ func (m *Module) Name() string { return "native" }
 func (m *Module) Routes(*http.ServeMux) {}
 
 func (m *Module) Start(ctx context.Context) error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return nil
+	}
+	m.mu.Unlock()
 	if err := m.backend.ApplySettings(m.settings.Get()); err != nil {
 		return err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	m.mu.Lock()
 	m.cancel = cancel
+	m.mu.Unlock()
 	if err := m.backend.Start(runCtx); err != nil {
 		cancel()
+		m.mu.Lock()
 		m.cancel = nil
+		m.mu.Unlock()
 		return err
 	}
 	if m.bus != nil {
 		received := m.bus.Subscribe(runCtx, eventbus.FileReceived, 16)
 		sent := m.bus.Subscribe(runCtx, eventbus.FileSent, 16)
 		requested := m.bus.Subscribe(runCtx, eventbus.FileReceiveRequested, 16)
-		go m.notifyLoop(runCtx, received, sent, requested)
+		done := make(chan struct{})
+		m.mu.Lock()
+		m.notifyDone = done
+		m.mu.Unlock()
+		go func() {
+			defer close(done)
+			m.notifyLoop(runCtx, received, sent, requested)
+		}()
 	}
+	m.mu.Lock()
+	m.started = true
+	m.mu.Unlock()
 	return nil
 }
 
 func (m *Module) Stop(ctx context.Context) error {
-	if m.cancel != nil {
-		m.cancel()
-		m.cancel = nil
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return m.backend.Stop(ctx)
+	m.mu.Lock()
+	if !m.started {
+		m.mu.Unlock()
+		return nil
+	}
+	cancel := m.cancel
+	m.cancel = nil
+	notifyDone := m.notifyDone
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	var first error
+	if notifyDone != nil {
+		select {
+		case <-notifyDone:
+		case <-ctx.Done():
+			first = ctx.Err()
+		}
+	}
+	if err := m.backend.Stop(ctx); err != nil && first == nil {
+		first = err
+	}
+	if first == nil {
+		m.mu.Lock()
+		m.started = false
+		m.notifyDone = nil
+		m.mu.Unlock()
+	}
+	return first
 }
 
 func (m *Module) OpenGUI(view string) error { return m.backend.OpenGUI(view) }

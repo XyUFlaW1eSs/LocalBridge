@@ -22,12 +22,13 @@ The initial repository audit was performed against commit `e86770d` on 2026-09-1
 | Mobile upload entry | Completed | The Windows receive view ensures and reuses one active receiver, displays its canonical LAN URL and offline QR code, hides capability tokens as standalone fields, handles no-LAN state explicitly, and avoids duplicate rendering of completed uploads. |
 | Receive-session grouping | Completed | Files from one mobile selection carry one persistent, validated session identity and appear as one expandable Windows history entry. Legacy uploads receive stable fallback identities, retry conflicts are rejected, and historical receive paths are safely reconstructed only from trusted store data. |
 | Explorer single-instance handoff | Completed | The shell action is `通过 Su~ 分享`. A per-listener Windows named-object lease allows only one owner; contenders wait a bounded time and hand one complete multi-file batch to the existing loopback API with a stable idempotency key. Startup, timeout, cancellation, release, Unicode path, and platform-compile cases are tested. |
+| Tray lifecycle logic | Completed | Close-to-tray policy, tray navigation, once-only exit requests, notification-loop cancellation, backend stop ordering, and stop-before-window behavior are isolated and tested. Windows and non-Windows targets build; real desktop interaction remains a manual verification boundary. |
 | Automated Go tests | Completed | `go test -count=1 ./...` passed on Windows with Go 1.26.5. Seventeen test files cover the main modules. |
 | Build | Completed | The official `scripts/build.ps1` completed tests, vet, and a Windows executable build. The audit binary was 11,093,504 bytes. |
 
 ## In Progress
 
-Windows tray lifecycle: verify and correct close-to-tray, tray reopen/exit, and explicit shutdown cleanup without regressing server or background-module lifecycle.
+Notification completion semantics: send/download sound must represent a completed remote download rather than merely creating a share, while receive/request behavior remains intact.
 
 ## Remaining Work
 
@@ -49,7 +50,7 @@ Windows tray lifecycle: verify and correct close-to-tray, tray reopen/exit, and 
 
 | Area | Classification | Confirmed state / required work |
 | --- | --- | --- |
-| System tray and close-to-tray | Partially completed | Win32 tray menu and WebView2 close interception exist, but require an explicit Windows runtime smoke test. |
+| System tray and close-to-tray | Partially completed | Win32 tray menu, WebView2 close interception, close-to-tray policy, view routing, once-only Exit, notification-loop cancellation, and stop ordering are implemented and unit-tested. Actual hide/reopen/menu/exit behavior still requires an explicit Windows desktop smoke test. |
 | Startup integration | Partially completed | HKCU Run synchronization exists and unit tests cover command generation; real registry enable/disable/reconciliation has not been smoke-tested. |
 | Explorer context menu | Partially completed | Registry enable/disable, exact `通过 Su~ 分享` label, quoted executable/config commands, multi-file Unicode validation, stable-idempotency handoff, and Windows named-object single-instance ownership are implemented and tested. Real Explorer interaction and multi-process smoke verification remain. |
 | Notifications | Partially completed | Tray notifications and configurable system sounds exist. “Send” currently fires when a share is created, not when a remote download completes. |
@@ -79,17 +80,17 @@ Repository/documentation cleanup remains last, after functionality, stabilizatio
 ## Verification State
 
 - Git: `main`; no additional local branches. The only preserved user-owned worktree change is `.gitignore`.
-- Tests: focused network/settings/files/app/web/native/launcher tests, settings recovery/failure/reset-listener tests, single-instance owner/contender/cancellation/release tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64. The race detector was unavailable because this Go environment has CGO disabled.
+- Tests: focused network/settings/files/app/web/native/launcher tests, settings recovery/failure/reset-listener tests, single-instance owner/contender/cancellation/release tests, tray close/routing/exit/stop tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64. The race detector was unavailable because this Go environment has CGO disabled.
 - Lint/vet: `scripts/lint.ps1` passed; `scripts/build.ps1` also passed `go vet ./...`.
-- Build: official Windows build succeeded after single-instance integration. The launcher and native packages also compiled as Linux/amd64 test binaries to verify non-Windows implementations.
+- Build: official Windows build succeeded after tray lifecycle hardening. The launcher and native packages also compiled as Linux/amd64 test binaries to verify non-Windows implementations.
 - Executable smoke: `-version` and `-check-config -config configs/config.example.yaml` succeeded with redacted effective configuration output.
 - Runtime GUI smoke: not yet completed. A different installed LocalBridge executable is currently running on port 8899, and no Playwright package is installed in this repository.
 - Release verification: not run/accepted; current release workflow and `dist` contents require correction later.
 
 ## Current Task
 
-程序开发工程师: verify and correct tray/close-to-tray behavior and explicit shutdown cleanup on Windows, with platform-isolated tests.
+程序开发工程师: correct file notification semantics so send sound is emitted only when a remote download completes reliably, while retaining receive-complete and receive-request behavior.
 
 ## Next Task
 
-Correct notification semantics so send sound reflects a completed remote download where completion can be determined reliably, while preserving receive/request notifications.
+Reconcile and smoke-test startup/Explorer registry settings without leaving persistent developer-machine changes, then close remaining Windows-integration gaps.

@@ -36,10 +36,6 @@ const (
 	mfString          = 0x00000000
 	tpmLeftAlign      = 0x0000
 	tpmBottomAlign    = 0x0020
-	menuOpenShare     = 41001
-	menuOpenReceive   = 41002
-	menuOpenSettings  = 41003
-	menuExit          = 41004
 	idiApplication    = 32512
 	mbIconInformation = 0x00000040
 	niifInfo          = 0x00000001
@@ -126,11 +122,13 @@ type platformBackend struct {
 	hwnd      uintptr
 	done      chan struct{}
 	stop      chan struct{}
+	started   bool
 	className *uint16
 	host      *windowsHost
 }
 
 func newBackend(cfg Config, logger *slog.Logger) (backend, error) {
+	cfg.OnExit = onceCallback(cfg.OnExit)
 	executable := cfg.Executable
 	if executable == "" {
 		var err error
@@ -162,6 +160,16 @@ func (b *platformBackend) ApplySettings(value settings.Settings) error {
 }
 
 func (b *platformBackend) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b.mu.Lock()
+	if b.started {
+		b.mu.Unlock()
+		return nil
+	}
+	b.started = true
+	b.mu.Unlock()
 	go b.trayLoop()
 	go func() {
 		select {
@@ -174,7 +182,21 @@ func (b *platformBackend) Start(ctx context.Context) error {
 }
 
 func (b *platformBackend) Stop(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	b.requestStop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	b.mu.RLock()
+	started := b.started
+	b.mu.RUnlock()
+	if !started {
+		return b.host.Stop(ctx)
+	}
 	select {
 	case <-b.done:
 		return b.host.Stop(ctx)
@@ -295,18 +317,7 @@ func (b *platformBackend) wndProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 			_ = b.openGUI("shares")
 		}
 	case wmCommand:
-		switch wparam & 0xffff {
-		case menuOpenShare:
-			_ = b.openGUI("shares")
-		case menuOpenReceive:
-			_ = b.openGUI("receives")
-		case menuOpenSettings:
-			_ = b.openGUI("settings")
-		case menuExit:
-			if b.cfg.OnExit != nil {
-				b.cfg.OnExit()
-			}
-		}
+		_ = routeTrayCommand(uint32(wparam&0xffff), func(view string) { _ = b.openGUI(view) }, b.cfg.OnExit)
 	case wmClose:
 		_, _, _ = procDestroyWindow.Call(hwnd)
 		return 0
@@ -352,10 +363,10 @@ func (b *platformBackend) showMenu(hwnd uintptr) {
 		label, _ := windows.UTF16PtrFromString(text)
 		_, _, _ = procAppendMenuW.Call(menu, mfString, id, uintptr(unsafe.Pointer(label)))
 	}
-	appendMenu(menuOpenShare, "打开文件分享")
-	appendMenu(menuOpenReceive, "打开接收记录")
-	appendMenu(menuOpenSettings, "打开设置")
-	appendMenu(menuExit, "退出 LocalBridge")
+	appendMenu(uintptr(trayCommandOpenShare), "打开文件分享")
+	appendMenu(uintptr(trayCommandOpenReceive), "打开接收记录")
+	appendMenu(uintptr(trayCommandOpenSettings), "打开设置")
+	appendMenu(uintptr(trayCommandExit), "退出 LocalBridge")
 	var cursor point
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&cursor)))
 	_, _, _ = procSetForegroundWindow.Call(hwnd)

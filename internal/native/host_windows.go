@@ -50,6 +50,10 @@ func newWindowsHost(logger *slog.Logger, minimizeToTray func() bool, onClosed fu
 
 func (h *windowsHost) Open(url string) error {
 	h.mu.Lock()
+	if h.stopping {
+		h.mu.Unlock()
+		return errors.New("WebView2 host is stopping")
+	}
 	h.url = url
 	if h.view != nil {
 		view := h.view
@@ -86,6 +90,9 @@ func (h *windowsHost) RequestStop() {
 }
 
 func (h *windowsHost) Stop(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	h.RequestStop()
 	h.mu.Lock()
 	done := h.done
@@ -183,9 +190,13 @@ func (h *windowsHost) windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	original := h.originalWnd
 	stopping := h.stopping
 	h.mu.Unlock()
-	if uint32(msg) == wmClose && !stopping && h.settings != nil && h.settings() {
-		_, _, _ = procShowWindow.Call(hwnd, swHide)
-		return 0
+	if uint32(msg) == wmClose && !stopping {
+		minimizeToTray := h.settings != nil && h.settings()
+		if handleWindowClose(minimizeToTray, func() {
+			_, _, _ = procShowWindow.Call(hwnd, swHide)
+		}, nil) {
+			return 0
+		}
 	}
 	if original == 0 {
 		return callDefWindowProc(hwnd, msg, wparam, lparam)

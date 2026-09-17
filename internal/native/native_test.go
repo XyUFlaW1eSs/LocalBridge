@@ -1,12 +1,16 @@
 package native
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
 )
 
@@ -163,3 +167,148 @@ func TestInstanceLeaseExcludesContenderAndReleases(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWindowClosePolicy(t *testing.T) {
+	hidden, exits := 0, 0
+	if !handleWindowClose(true, func() { hidden++ }, func() { exits++ }) {
+		t.Fatal("close-to-tray policy did not consume close")
+	}
+	if hidden != 1 || exits != 0 {
+		t.Fatalf("close-to-tray policy: hidden=%d exits=%d", hidden, exits)
+	}
+	if handleWindowClose(false, func() { hidden++ }, func() { exits++ }) {
+		t.Fatal("normal close policy consumed close")
+	}
+	if hidden != 1 || exits != 1 {
+		t.Fatalf("normal close policy: hidden=%d exits=%d", hidden, exits)
+	}
+}
+
+func TestTrayCommandRoutingAndExitOnce(t *testing.T) {
+	var views []string
+	for _, command := range []uint32{trayCommandOpenShare, trayCommandOpenReceive, trayCommandOpenSettings} {
+		if !routeTrayCommand(command, func(view string) { views = append(views, view) }, nil) {
+			t.Fatalf("tray command %d was not handled", command)
+		}
+	}
+	if strings.Join(views, ",") != "shares,receives,settings" {
+		t.Fatalf("unexpected tray navigation: %v", views)
+	}
+	if routeTrayCommand(99999, func(string) {}, nil) {
+		t.Fatal("unknown tray command was handled")
+	}
+	exits := 0
+	exit := onceCallback(func() { exits++ })
+	if !routeTrayCommand(trayCommandExit, nil, exit) || !routeTrayCommand(trayCommandExit, nil, exit) {
+		t.Fatal("tray exit command was not handled")
+	}
+	if exits != 1 {
+		t.Fatalf("exit callback invoked %d times", exits)
+	}
+}
+
+type lifecycleBackend struct {
+	mu      sync.Mutex
+	started bool
+	stopped bool
+	notices int
+	order   []string
+}
+
+func (b *lifecycleBackend) ApplySettings(settings.Settings) error {
+	b.mu.Lock()
+	b.order = append(b.order, "apply")
+	b.mu.Unlock()
+	return nil
+}
+func (b *lifecycleBackend) Start(context.Context) error {
+	b.mu.Lock()
+	b.started = true
+	b.order = append(b.order, "start")
+	b.mu.Unlock()
+	return nil
+}
+func (b *lifecycleBackend) Stop(context.Context) error {
+	b.mu.Lock()
+	b.stopped = true
+	b.order = append(b.order, "stop")
+	b.mu.Unlock()
+	return nil
+}
+func (b *lifecycleBackend) Notify(eventbus.Event, settings.Settings) {
+	b.mu.Lock()
+	b.notices++
+	b.mu.Unlock()
+}
+func (b *lifecycleBackend) OpenGUI(string) error { return nil }
+
+func (b *lifecycleBackend) snapshot() (bool, bool, int, []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.started, b.stopped, b.notices, append([]string(nil), b.order...)
+}
+
+func (b *lifecycleBackend) noticeCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.notices
+}
+
+func TestModuleStartStopAndNotificationLifecycle(t *testing.T) {
+	store, err := settings.NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &lifecycleBackend{}
+	module := &Module{backend: backend, settings: store, bus: eventbus.New()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := module.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := module.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	module.bus.Publish(eventbus.Event{Type: eventbus.FileReceived})
+	deadline := time.Now().Add(time.Second)
+	for backend.noticeCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if backend.noticeCount() != 1 {
+		t.Fatalf("notification loop did not deliver event: %d", backend.noticeCount())
+	}
+	if err := module.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := module.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := backend.noticeCount()
+	module.bus.Publish(eventbus.Event{Type: eventbus.FileReceived})
+	after := backend.noticeCount()
+	if before != after {
+		t.Fatalf("notification loop remained active after stop: before=%d after=%d", before, after)
+	}
+	started, stopped, _, order := backend.snapshot()
+	if !started || !stopped || strings.Join(order, ",") != "apply,start,stop" {
+		t.Fatalf("module lifecycle order: started=%v stopped=%v order=%v", started, stopped, order)
+	}
+}
+
+func TestModuleStopBeforeStartDoesNotWaitForTray(t *testing.T) {
+	store, err := settings.NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := New(Config{Settings: store}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := module.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var _ backend = (*lifecycleBackend)(nil)
