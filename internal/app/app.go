@@ -20,6 +20,7 @@ import (
 	settingsModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
 	syncModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/sync"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/native"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/network"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/syncstore"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/version"
@@ -100,6 +101,8 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	if err := manager.Register(settings); err != nil {
 		return nil, err
 	}
+	addressResolver := network.NewResolver(cfg.Server.Host, nil)
+	settings.SetNetworkResolver(addressResolver, serverScheme(cfg), cfg.Server.Port)
 	var files *fileModule.Module
 	if cfg.Files.Enabled {
 		files, err = fileModule.NewWithBus(cfg.Files, bus, log)
@@ -110,6 +113,13 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 			return nil, err
 		}
 		files.SetAutoAcceptProvider(func() bool { return settings.Store().Get().AutoAccept })
+		files.SetPublicBaseURLProvider(func() string {
+			resolution, err := addressResolver.Resolve(settings.Store().Get().LANAddress, serverScheme(cfg), cfg.Server.Port)
+			if err != nil {
+				return ""
+			}
+			return resolution.BaseURL
+		})
 	}
 	devices, err := deviceModule.NewWithProtector(cfg.Device, cfg.Security, cfg.Discovery, cfg.Server.Port, capabilities, bus, jobStore, log, protection.Protector, protection.Enabled)
 	if err != nil {

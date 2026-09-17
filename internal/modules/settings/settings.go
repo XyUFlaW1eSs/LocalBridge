@@ -9,12 +9,16 @@ import (
 	"strings"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/network"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 )
 
 type Module struct {
-	store  *Store
-	logger *slog.Logger
+	store    *Store
+	logger   *slog.Logger
+	resolver *network.Resolver
+	scheme   string
+	port     int
 }
 
 func New(cfg config.SettingsConfig, logger *slog.Logger) (*Module, error) {
@@ -33,6 +37,15 @@ func (m *Module) Start(context.Context) error { m.logger.Info("settings module s
 func (m *Module) Stop(context.Context) error  { m.logger.Info("settings module stopped"); return nil }
 func (m *Module) Store() *Store               { return m.store }
 
+// SetNetworkResolver connects settings presentation to the same resolver used
+// by file public URLs. The resolver is queried on each API read so interface
+// changes are reflected without duplicating network state.
+func (m *Module) SetNetworkResolver(resolver *network.Resolver, scheme string, port int) {
+	m.resolver = resolver
+	m.scheme = scheme
+	m.port = port
+}
+
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/settings", m.handleGet)
 	mux.HandleFunc("PUT /api/v1/settings", m.handleSet)
@@ -43,7 +56,7 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, m.store.Get())
+	writeJSON(w, http.StatusOK, m.view())
 }
 
 func (m *Module) handleSet(w http.ResponseWriter, r *http.Request) {
@@ -57,24 +70,82 @@ func (m *Module) handleSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value.Version = version
-	updated, err := m.store.Set(value)
-	if err != nil {
+	if strings.TrimSpace(value.LANAddress) != "" {
+		canonical, err := network.CanonicalAddress(value.LANAddress)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid LAN address", r)
+			return
+		}
+		value.LANAddress = canonical
+	}
+	if m.resolver != nil && strings.TrimSpace(value.LANAddress) != "" {
+		resolution, err := m.resolver.Resolve("", m.scheme, m.port)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "LAN address candidates are unavailable", r)
+			return
+		}
+		if !candidateContains(resolution.Candidates, value.LANAddress) {
+			writeError(w, http.StatusBadRequest, "LAN address is not a current network candidate", r)
+			return
+		}
+	}
+	if _, err := m.store.Set(value); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to persist settings", r)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, m.view())
 }
 
 func (m *Module) handleReset(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
 		return
 	}
-	value, err := m.store.Reset()
+	_, err := m.store.Reset()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to reset settings", r)
 		return
 	}
-	writeJSON(w, http.StatusOK, value)
+	writeJSON(w, http.StatusOK, m.view())
+}
+
+func (m *Module) view() SettingsView {
+	value := m.store.Get()
+	view := SettingsView{Settings: value, ConfiguredLANAddress: value.LANAddress}
+	if m.resolver == nil {
+		return view
+	}
+	resolution, err := m.resolver.Resolve(value.LANAddress, m.scheme, m.port)
+	if err != nil {
+		view.LANAddressNotice = "局域网地址发现失败，当前仅建议使用本机访问。"
+		return view
+	}
+	view.LANAddressCandidates = resolution.Candidates
+	view.LANAddressAvailable = resolution.Selected.Address != ""
+	view.LANAddressValid = value.LANAddress == "" || resolution.Selected.Address == value.LANAddress
+	view.LANSelectionState = "auto"
+	if value.LANAddress != "" {
+		view.LANSelectionState = "fallback"
+		if view.LANAddressValid {
+			view.LANSelectionState = "configured"
+		} else {
+			view.LANAddressNotice = "已保存的局域网地址当前不可用，已安全回退到最佳候选。"
+		}
+	}
+	view.EffectiveLANAddress = resolution.Selected.Address
+	view.LANBaseURL = resolution.BaseURL
+	if !view.LANAddressAvailable {
+		view.LANAddressNotice = "未发现可用的局域网地址，分享链接暂不可供其他设备访问。"
+	}
+	return view
+}
+
+func candidateContains(candidates []network.Candidate, address string) bool {
+	for _, candidate := range candidates {
+		if candidate.Address == address {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Module) allow(w http.ResponseWriter, r *http.Request) bool {

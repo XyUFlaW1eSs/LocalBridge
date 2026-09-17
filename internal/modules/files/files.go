@@ -23,10 +23,11 @@ import (
 )
 
 type Module struct {
-	store              *Store
-	logger             *slog.Logger
-	bus                *eventbus.Bus
-	autoAcceptProvider func() bool
+	store                 *Store
+	logger                *slog.Logger
+	bus                   *eventbus.Bus
+	autoAcceptProvider    func() bool
+	publicBaseURLProvider func() string
 }
 
 type createShareRequest struct {
@@ -74,6 +75,13 @@ func NewWithStoreAndBus(store *Store, bus *eventbus.Bus, logger *slog.Logger) *M
 // for embedders and existing integrations.
 func (m *Module) SetAutoAcceptProvider(provider func() bool) {
 	m.autoAcceptProvider = provider
+}
+
+// SetPublicBaseURLProvider supplies the canonical authority for all public
+// share and receive links. It must be backed by the application network
+// resolver; request Host headers are never used as a public URL authority.
+func (m *Module) SetPublicBaseURLProvider(provider func() string) {
+	m.publicBaseURLProvider = provider
 }
 
 func (m *Module) autoAccept() bool {
@@ -158,7 +166,7 @@ func (m *Module) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error(), requestID(r))
 		return
 	}
-	share.URL = publicURL(r, "/share/"+share.Token)
+	share.URL, _ = m.publicURL(r, "/share/"+share.Token)
 	m.logger.Info("file share created", "share_id", share.ID, "file_count", len(share.Files), "total_bytes", shareTotal(share))
 	writeJSON(w, http.StatusCreated, share)
 }
@@ -170,7 +178,7 @@ func (m *Module) handleCreateBrowserShare(w http.ResponseWriter, r *http.Request
 	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if idempotencyKey != "" {
 		if existing, ok := m.store.ShareByIdempotencyKey(idempotencyKey, time.Now().UTC()); ok {
-			existing.URL = publicURL(r, "/share/"+existing.Token)
+			existing.URL, _ = m.publicURL(r, "/share/"+existing.Token)
 			writeJSON(w, http.StatusCreated, existing)
 			return
 		}
@@ -274,7 +282,7 @@ func (m *Module) handleCreateBrowserShare(w http.ResponseWriter, r *http.Request
 		return
 	}
 	cleanup = nil
-	share.URL = publicURL(r, "/share/"+share.Token)
+	share.URL, _ = m.publicURL(r, "/share/"+share.Token)
 	m.logger.Info("browser file share created", "share_id", share.ID, "file_count", len(share.Files), "total_bytes", total)
 	m.publishSent(share)
 	writeJSON(w, http.StatusCreated, share)
@@ -301,7 +309,12 @@ func (m *Module) handleShareQR(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "file share not found or expired", requestID(r))
 		return
 	}
-	writeJSON(w, http.StatusOK, QRPayload{Version: 1, Type: "localbridge.share", URL: publicURL(r, "/share/"+share.Token), ExpiresAt: share.ExpiresAt})
+	url, available := m.publicURL(r, "/share/"+share.Token)
+	if !available {
+		writeError(w, http.StatusServiceUnavailable, "no usable LAN address is available", requestID(r))
+		return
+	}
+	writeJSON(w, http.StatusOK, QRPayload{Version: 1, Type: "localbridge.share", URL: url, ExpiresAt: share.ExpiresAt})
 }
 
 func (m *Module) handleShareQRImage(w http.ResponseWriter, r *http.Request) {
@@ -313,7 +326,12 @@ func (m *Module) handleShareQRImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "file share not found or expired", requestID(r))
 		return
 	}
-	data, err := qrcode.Encode(publicURL(r, "/share/"+share.Token), qrcode.Medium, 256)
+	url, available := m.publicURL(r, "/share/"+share.Token)
+	if !available {
+		writeError(w, http.StatusServiceUnavailable, "no usable LAN address is available", requestID(r))
+		return
+	}
+	data, err := qrcode.Encode(url, qrcode.Medium, 256)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to generate QR image", requestID(r))
 		return
@@ -362,7 +380,7 @@ func (m *Module) handleCreateReceiver(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create receive link", requestID(r))
 		return
 	}
-	receiver.URL = publicURL(r, "/receive/"+receiver.Token)
+	receiver.URL, _ = m.publicURL(r, "/receive/"+receiver.Token)
 	writeJSON(w, http.StatusCreated, receiver)
 }
 
@@ -391,7 +409,7 @@ func (m *Module) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wantsJSON(r) {
-		writePublicShareJSON(w, r, share)
+		m.writePublicShareJSON(w, r, share)
 		return
 	}
 	data := struct {
@@ -409,7 +427,7 @@ func (m *Module) handlePublicShareMetadata(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "file share not found or expired", requestID(r))
 		return
 	}
-	writePublicShareJSON(w, r, share)
+	m.writePublicShareJSON(w, r, share)
 }
 
 func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -453,7 +471,7 @@ func (m *Module) handlePublicReceiver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if wantsJSON(r) {
-		writeJSON(w, http.StatusOK, publicReceiver(receiver, r))
+		writeJSON(w, http.StatusOK, m.publicReceiver(receiver, r))
 		return
 	}
 	if err := receiverPage.Execute(w, struct{ Base string }{Base: "/receive/" + r.PathValue("token")}); err != nil {
@@ -467,7 +485,7 @@ func (m *Module) handlePublicReceiverMetadata(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusNotFound, "receive link not found or expired", requestID(r))
 		return
 	}
-	writeJSON(w, http.StatusOK, publicReceiver(receiver, r))
+	writeJSON(w, http.StatusOK, m.publicReceiver(receiver, r))
 }
 
 func (m *Module) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
@@ -633,23 +651,28 @@ func parseContentRange(value string) (int64, int64, int64, error) {
 	return start, end, total, nil
 }
 
-func publicReceiver(receiver Receiver, r *http.Request) Receiver {
+func (m *Module) publicReceiver(receiver Receiver, r *http.Request) Receiver {
 	receiver.Token = ""
-	receiver.URL = publicURL(r, "/receive/"+r.PathValue("token"))
+	receiver.URL, _ = m.publicURL(r, "/receive/"+r.PathValue("token"))
 	return receiver
 }
 
-func writePublicShareJSON(w http.ResponseWriter, r *http.Request, share Share) {
-	share.URL = publicURL(r, "/share/"+r.PathValue("token"))
+func (m *Module) writePublicShareJSON(w http.ResponseWriter, r *http.Request, share Share) {
+	share.URL, _ = m.publicURL(r, "/share/"+r.PathValue("token"))
 	writeJSON(w, http.StatusOK, share)
 }
 
-func publicURL(r *http.Request, path string) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
+func (m *Module) publicURL(_ *http.Request, path string) (string, bool) {
+	if m.publicBaseURLProvider != nil {
+		if base := strings.TrimRight(strings.TrimSpace(m.publicBaseURLProvider()), "/"); base != "" {
+			return base + path, true
+		}
+		return "", false
 	}
-	return scheme + "://" + r.Host + path
+	// A module used without an application resolver cannot safely infer an
+	// authority from an untrusted Host header. A relative URL is a safe,
+	// backwards-compatible fallback for such embedders.
+	return path, true
 }
 
 func wantsJSON(r *http.Request) bool {

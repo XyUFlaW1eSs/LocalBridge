@@ -18,6 +18,7 @@ import (
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
+	"github.com/skip2/go-qrcode"
 )
 
 func testConfig(t *testing.T) config.FilesConfig {
@@ -135,6 +136,168 @@ func TestShareMetadataDownloadRangeAndIdempotency(t *testing.T) {
 	}
 	if changed.StatusCode != http.StatusGone {
 		t.Fatalf("changed source should be rejected, got %d body=%s", changed.StatusCode, readBody(changed))
+	}
+}
+
+func TestPublicURLsUseCanonicalBaseAndNeverEchoForgedHost(t *testing.T) {
+	cfg := testConfig(t)
+	source := filepath.Join(t.TempDir(), "share.txt")
+	if err := os.WriteFile(source, []byte("share"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	module.SetPublicBaseURLProvider(func() string { return "http://192.168.60.9:8899" })
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	create := httptest.NewRequest(http.MethodPost, "http://attacker.example:4444/api/v1/files/shares", strings.NewReader(`{"files":[{"path":"`+strings.ReplaceAll(source, `\`, `\\`)+`"}]}`))
+	create.Header.Set("Content-Type", "application/json")
+	create.RemoteAddr = "127.0.0.1:1234"
+	created := httptest.NewRecorder()
+	mux.ServeHTTP(created, create)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("share create status=%d body=%s", created.Code, created.Body.String())
+	}
+	var share Share
+	if err := json.Unmarshal(created.Body.Bytes(), &share); err != nil {
+		t.Fatal(err)
+	}
+	expected := "http://192.168.60.9:8899/share/" + share.Token
+	if share.URL != expected || strings.Contains(share.URL, "attacker.example") {
+		t.Fatalf("share URL used an unsafe authority: %q", share.URL)
+	}
+
+	qrRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/api/v1/files/shares/"+share.ID+"/qr", nil)
+	qrRequest.RemoteAddr = "127.0.0.1:1234"
+	qrRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(qrRecorder, qrRequest)
+	if qrRecorder.Code != http.StatusOK {
+		t.Fatalf("QR JSON status=%d body=%s", qrRecorder.Code, qrRecorder.Body.String())
+	}
+	var qr QRPayload
+	if err := json.Unmarshal(qrRecorder.Body.Bytes(), &qr); err != nil {
+		t.Fatal(err)
+	}
+	if qr.URL != expected {
+		t.Fatalf("QR JSON URL mismatch: %q", qr.URL)
+	}
+
+	pngRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/api/v1/files/shares/"+share.ID+"/qr.png", nil)
+	pngRequest.RemoteAddr = "127.0.0.1:1234"
+	pngRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(pngRecorder, pngRequest)
+	if pngRecorder.Code != http.StatusOK || pngRecorder.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("QR PNG status/type=%d/%q", pngRecorder.Code, pngRecorder.Header().Get("Content-Type"))
+	}
+	expectedPNG, err := qrcode.Encode(expected, qrcode.Medium, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(pngRecorder.Body.Bytes(), expectedPNG) || bytes.Contains(pngRecorder.Body.Bytes(), []byte("attacker.example")) {
+		t.Fatal("QR PNG was not generated from the canonical URL")
+	}
+
+	metadataRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/share/"+share.Token+"/metadata", nil)
+	metadataRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(metadataRecorder, metadataRequest)
+	var metadata Share
+	if metadataRecorder.Code != http.StatusOK || json.Unmarshal(metadataRecorder.Body.Bytes(), &metadata) != nil || metadata.URL != expected {
+		t.Fatalf("public share metadata URL mismatch: status=%d body=%s", metadataRecorder.Code, metadataRecorder.Body.String())
+	}
+
+	receiverRequest := httptest.NewRequest(http.MethodPost, "http://attacker.example:4444/api/v1/files/receivers", nil)
+	receiverRequest.RemoteAddr = "127.0.0.1:1234"
+	receiverRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(receiverRecorder, receiverRequest)
+	if receiverRecorder.Code != http.StatusCreated {
+		t.Fatalf("receiver create status=%d body=%s", receiverRecorder.Code, receiverRecorder.Body.String())
+	}
+	var receiver Receiver
+	if err := json.Unmarshal(receiverRecorder.Body.Bytes(), &receiver); err != nil {
+		t.Fatal(err)
+	}
+	receiverExpected := "http://192.168.60.9:8899/receive/" + receiver.Token
+	if receiver.URL != receiverExpected || strings.Contains(receiver.URL, "attacker.example") {
+		t.Fatalf("receiver URL used an unsafe authority: %q", receiver.URL)
+	}
+	receiverMetadataRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/receive/"+receiver.Token+"/metadata", nil)
+	receiverMetadataRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(receiverMetadataRecorder, receiverMetadataRequest)
+	var receiverMetadata Receiver
+	if receiverMetadataRecorder.Code != http.StatusOK || json.Unmarshal(receiverMetadataRecorder.Body.Bytes(), &receiverMetadata) != nil || receiverMetadata.URL != receiverExpected {
+		t.Fatalf("public receiver metadata URL mismatch: status=%d body=%s", receiverMetadataRecorder.Code, receiverMetadataRecorder.Body.String())
+	}
+}
+
+func TestConfiguredResolverWithoutLANAddressRefusesQRAndReturnsEmptyURLs(t *testing.T) {
+	cfg := testConfig(t)
+	source := filepath.Join(t.TempDir(), "share.txt")
+	if err := os.WriteFile(source, []byte("share"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	module.SetPublicBaseURLProvider(func() string { return "" })
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	create := httptest.NewRequest(http.MethodPost, "/api/v1/files/shares", strings.NewReader(`{"files":[{"path":"`+strings.ReplaceAll(source, `\`, `\\`)+`"}]}`))
+	create.Header.Set("Content-Type", "application/json")
+	create.RemoteAddr = "127.0.0.1:1234"
+	created := httptest.NewRecorder()
+	mux.ServeHTTP(created, create)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("share create status=%d body=%s", created.Code, created.Body.String())
+	}
+	var share Share
+	if err := json.Unmarshal(created.Body.Bytes(), &share); err != nil {
+		t.Fatal(err)
+	}
+	if share.URL != "" {
+		t.Fatalf("restricted share exposed URL %q", share.URL)
+	}
+	for _, path := range []string{"/api/v1/files/shares/" + share.ID + "/qr", "/api/v1/files/shares/" + share.ID + "/qr.png"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.RemoteAddr = "127.0.0.1:1234"
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusServiceUnavailable {
+			t.Fatalf("restricted QR path %s returned %d body=%s", path, recorder.Code, recorder.Body.String())
+		}
+	}
+	metadata := httptest.NewRecorder()
+	mux.ServeHTTP(metadata, httptest.NewRequest(http.MethodGet, "/share/"+share.Token+"/metadata", nil))
+	var public Share
+	if metadata.Code != http.StatusOK || json.Unmarshal(metadata.Body.Bytes(), &public) != nil || public.URL != "" {
+		t.Fatalf("restricted public metadata exposed URL: status=%d body=%s", metadata.Code, metadata.Body.String())
+	}
+
+	receiver := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/files/receivers", nil)
+	request.RemoteAddr = "127.0.0.1:1234"
+	mux.ServeHTTP(receiver, request)
+	if receiver.Code != http.StatusCreated {
+		t.Fatalf("restricted receiver create status=%d body=%s", receiver.Code, receiver.Body.String())
+	}
+	var createdReceiver Receiver
+	if err := json.Unmarshal(receiver.Body.Bytes(), &createdReceiver); err != nil {
+		t.Fatal(err)
+	}
+	if createdReceiver.URL != "" {
+		t.Fatalf("restricted receiver exposed URL %q", createdReceiver.URL)
+	}
+	receiverMetadata := httptest.NewRecorder()
+	mux.ServeHTTP(receiverMetadata, httptest.NewRequest(http.MethodGet, "/receive/"+createdReceiver.Token+"/metadata", nil))
+	var publicReceiver Receiver
+	if receiverMetadata.Code != http.StatusOK || json.Unmarshal(receiverMetadata.Body.Bytes(), &publicReceiver) != nil || publicReceiver.URL != "" {
+		t.Fatalf("restricted receiver metadata exposed URL: status=%d body=%s", receiverMetadata.Code, receiverMetadata.Body.String())
 	}
 }
 
