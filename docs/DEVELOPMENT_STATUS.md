@@ -27,12 +27,13 @@ The initial repository audit was performed against commit `e86770d` on 2026-09-1
 | Transactional Windows settings reconciliation | Completed | Settings updates serialize external appliers, rollback partial native changes in reverse order, persist only after successful application, and notify listeners only after commit. Registry/persistence/rollback failures return generic API errors without changing the stored value; startup still reconciles persisted settings. |
 | Browser request and response security | Completed | Unsafe browser requests enforce canonical same-origin `Origin`/Fetch Metadata checks while headerless Shortcuts/CLI traffic remains compatible. Global security headers, strict GUI CSP, per-response nonce CSP for capability pages, no-store handling, and share/receive token log redaction are covered by focused tests. |
 | Mobile upload insecure-context compatibility | Completed | Per-file resume keys retain the Web Crypto format when available and use a bounded, deterministic 128-bit fallback on ordinary LAN HTTP pages. Browser storage failures fall back to page-memory state, and server-side idempotency reuse now requires matching file/hash/session metadata. Go tests and extracted-JavaScript Node smoke checks cover the fallback and storage-failure paths. |
-| Automated Go tests | Completed | `go test -count=1 ./...` passed on Windows with Go 1.26.5. Twenty test files cover the main modules. |
+| Large-file HTTP resumability | Completed | A 5 MiB+ public download is interrupted after a consumed prefix and resumed with a validated non-zero Range; a 5 MiB+ public upload persists its first chunk, rebuilds Store/HTTP server, queries the acknowledged offset, and completes from that offset. Generation and verification are streamed with fixed-size buffers, and the focused package passed three consecutive runs. |
+| Automated Go tests | Completed | `go test -count=1 ./...` passed on Windows with Go 1.26.5. Twenty-one test files cover the main modules. |
 | Build | Completed | The official `scripts/build.ps1` completed tests, vet, and a Windows executable build. The audit binary was 11,093,504 bytes. |
 
 ## In Progress
 
-Large-file transfer stabilization: add interruption/resume and representative local end-to-end tests without loading complete transfer payloads into application memory.
+Current-build runtime smoke verification: exercise the safest available executable/server workflows on an isolated configuration and record remaining real-Windows/iPhone boundaries.
 
 ## Remaining Work
 
@@ -61,8 +62,7 @@ Large-file transfer stabilization: add interruption/resume and representative lo
 
 ### Stabilization and verification
 
-1. Expand tests for large-file interruption/resume and representative local end-to-end transfer behavior.
-2. Add rendered desktop/mobile UI tests and Windows runtime smoke checks.
+1. Add rendered desktop/mobile UI tests and Windows runtime smoke checks.
 4. Run race-sensitive checks where the local Go environment supports them.
 5. Verify the required iPhone/iPad scenarios on real hardware or document the unavailable-hardware boundary explicitly.
 
@@ -82,17 +82,17 @@ Repository/documentation cleanup remains last, after functionality, stabilizatio
 ## Verification State
 
 - Git: `main`; no additional local branches. The only preserved user-owned worktree change is `.gitignore`.
-- Tests: focused mobile Web Crypto/storage fallback and upload-idempotency metadata tests, browser-origin/security-header/CSP/log-redaction tests, network/settings/files/app/web/native/launcher tests, settings recovery/failure/reset-listener/transaction tests, native registry apply/rollback tests, single-instance owner/contender/cancellation/release tests, tray close/routing/exit/stop tests, download-completion and no-false-positive event tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64. Extracted JavaScript smoke checks also passed with Web Crypto absent and `localStorage` throwing. The race detector was unavailable because this Go environment has CGO disabled.
+- Tests: focused 5 MiB+ HTTP download/upload interruption and resume tests, mobile Web Crypto/storage fallback and upload-idempotency metadata tests, browser-origin/security-header/CSP/log-redaction tests, network/settings/files/app/web/native/launcher tests, settings recovery/failure/reset-listener/transaction tests, native registry apply/rollback tests, single-instance owner/contender/cancellation/release tests, tray close/routing/exit/stop tests, download-completion and no-false-positive event tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64. The files package also passed three consecutive runs. Extracted JavaScript smoke checks passed with Web Crypto absent and `localStorage` throwing. The race detector was unavailable because this Go environment has CGO disabled.
 - Lint/vet: `scripts/lint.ps1` passed; `scripts/build.ps1` also passed `go vet ./...`.
-- Build: official Windows build succeeded after mobile upload compatibility stabilization. The affected files package and command also compiled as Linux/amd64 test binaries.
+- Build: official Windows build succeeded after large-file resume test integration. The files package and command also compiled as Linux/amd64 test binaries.
 - Executable smoke: `-version` and `-check-config -config configs/config.example.yaml` succeeded with redacted effective configuration output.
 - Runtime GUI smoke: not yet completed. A different installed LocalBridge executable is currently running on port 8899, and no Playwright package is installed in this repository.
 - Release verification: not run/accepted; current release workflow and `dist` contents require correction later.
 
 ## Current Task
 
-程序开发工程师: add large-file download/upload interruption and resume tests plus a representative local HTTP end-to-end workflow.
+程序开发工程师: perform isolated current-build runtime smoke verification without mutating the user's installed instance or Windows integration state.
 
 ## Next Task
 
-Perform available current-build runtime smoke verification, then proceed to Build / Run / Release workflow correction.
+Proceed to Build / Run / Release workflow correction and clean-workspace release verification.
