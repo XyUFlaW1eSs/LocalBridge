@@ -207,6 +207,23 @@ func TestTrayCommandRoutingAndExitOnce(t *testing.T) {
 	}
 }
 
+func TestNotificationSpecUsesCompletionSemantics(t *testing.T) {
+	value := settings.Settings{NotificationSound: true, SendSound: true, ReceiveSound: true}
+	if message, sound := notificationSpec(eventbus.FileSent, value); message != "文件下载完成" || !sound {
+		t.Fatalf("sent notification spec: message=%q sound=%v", message, sound)
+	}
+	value.SendSound = false
+	if message, sound := notificationSpec(eventbus.FileSent, value); message != "文件下载完成" || sound {
+		t.Fatalf("muted sent notification spec: message=%q sound=%v", message, sound)
+	}
+	if message, sound := notificationSpec(eventbus.FileReceived, value); message != "文件接收完成" || !sound {
+		t.Fatalf("receive notification spec: message=%q sound=%v", message, sound)
+	}
+	if message, sound := notificationSpec(eventbus.FileReceiveRequested, value); message != "有文件等待接收确认" || sound {
+		t.Fatalf("receive-request notification spec: message=%q sound=%v", message, sound)
+	}
+}
+
 type lifecycleBackend struct {
 	mu      sync.Mutex
 	started bool

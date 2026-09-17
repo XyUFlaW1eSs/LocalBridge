@@ -1390,7 +1390,7 @@ func TestPendingUploadSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestFileTransferEventsArePublishedOnce(t *testing.T) {
+func TestShareCreationDoesNotPublishSentEvent(t *testing.T) {
 	cfg := testConfig(t)
 	store, err := NewStore(cfg)
 	if err != nil {
@@ -1400,7 +1400,6 @@ func TestFileTransferEventsArePublishedOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	sentEvents := bus.Subscribe(ctx, eventbus.FileSent, 4)
-	receivedEvents := bus.Subscribe(ctx, eventbus.FileReceived, 4)
 	module := NewWithStoreAndBus(store, bus, nil)
 
 	source := filepath.Join(t.TempDir(), "event.txt")
@@ -1410,23 +1409,172 @@ func TestFileTransferEventsArePublishedOnce(t *testing.T) {
 	if _, err := module.CreateShare([]string{source}, "event-share"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case event := <-sentEvents:
-		if event.Type != eventbus.FileSent {
-			t.Fatalf("unexpected sent event: %#v", event)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("file.sent event was not published")
-	}
+	assertNoSentEvent(t, sentEvents, "ordinary share creation")
 	if _, err := module.CreateShare([]string{source}, "event-share"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case event := <-sentEvents:
-		t.Fatalf("idempotent retry published another event: %#v", event)
-	case <-time.After(50 * time.Millisecond):
-	}
+	assertNoSentEvent(t, sentEvents, "idempotent share retry")
+}
 
+func TestBrowserShareCreationDoesNotPublishSentEvent(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sentEvents := bus.Subscribe(ctx, eventbus.FileSent, 4)
+	module := NewWithStoreAndBus(store, bus, nil)
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	request := browserShareRequest(t, "browser-event.txt", []byte("browser event"), "browser-event")
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("browser share status=%d body=%s", response.Code, response.Body.String())
+	}
+	assertNoSentEvent(t, sentEvents, "browser share creation")
+
+	request = browserShareRequest(t, "browser-event.txt", []byte("browser event"), "browser-event")
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("browser share retry status=%d body=%s", response.Code, response.Body.String())
+	}
+	assertNoSentEvent(t, sentEvents, "idempotent browser share retry")
+}
+
+func TestCompletedDownloadPublishesSafeEventAndOnlyOncePerRequest(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sentEvents := bus.Subscribe(ctx, eventbus.FileSent, 8)
+	module := NewWithStoreAndBus(store, bus, nil)
+	source := filepath.Join(t.TempDir(), "event.txt")
+	if err := os.WriteFile(source, []byte("event"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	share, err := store.CreateShare([]string{source}, "completed-download", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	fileURL := server.URL + "/share/" + share.Token + "/files/" + share.Files[0].ID
+
+	response, err := http.Get(fileURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || string(readBytes(response)) != "event" {
+		t.Fatalf("complete download status=%d", response.StatusCode)
+	}
+	assertSentFileEvent(t, sentEvents, share.ID, share.Files[0], source)
+
+	response, err = http.Get(fileURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK || string(readBytes(response)) != "event" {
+		t.Fatalf("repeat complete download status=%d", response.StatusCode)
+	}
+	assertSentFileEvent(t, sentEvents, share.ID, share.Files[0], source)
+
+	headRequest, _ := http.NewRequest(http.MethodHead, fileURL, nil)
+	response, err = http.DefaultClient.Do(headRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("HEAD status=%d", response.StatusCode)
+	}
+	_ = response.Body.Close()
+	assertNoSentEvent(t, sentEvents, "HEAD download")
+
+	rangeRequest, _ := http.NewRequest(http.MethodGet, fileURL, nil)
+	rangeRequest.Header.Set("Range", "bytes=0-4")
+	response, err = http.DefaultClient.Do(rangeRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusPartialContent || string(readBytes(response)) != "event" {
+		t.Fatalf("full-range download status=%d", response.StatusCode)
+	}
+	assertNoSentEvent(t, sentEvents, "full-range download")
+
+	invalidRange, _ := http.NewRequest(http.MethodGet, fileURL, nil)
+	invalidRange.Header.Set("Range", "bytes=99-100")
+	response, err = http.DefaultClient.Do(invalidRange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusRequestedRangeNotSatisfiable {
+		t.Fatalf("invalid range status=%d", response.StatusCode)
+	}
+	_ = response.Body.Close()
+	assertNoSentEvent(t, sentEvents, "invalid range download")
+
+	conditional, _ := http.NewRequest(http.MethodGet, fileURL, nil)
+	conditional.Header.Set("If-Modified-Since", time.Now().UTC().Format(http.TimeFormat))
+	response, err = http.DefaultClient.Do(conditional)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	assertNoSentEvent(t, sentEvents, "conditional download")
+
+	canceledContext, cancelRequest := context.WithCancel(context.Background())
+	canceledRequest := httptest.NewRequest(http.MethodGet, fileURL, nil).WithContext(canceledContext)
+	cancelRequest()
+	canceledRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(canceledRecorder, canceledRequest)
+	assertNoSentEvent(t, sentEvents, "canceled download")
+
+	failingRecorder := &downloadTestResponseWriter{mode: "error"}
+	failingRequest := httptest.NewRequest(http.MethodGet, fileURL, nil)
+	mux.ServeHTTP(failingRecorder, failingRequest)
+	assertNoSentEvent(t, sentEvents, "write-failed download")
+
+	shortRecorder := &downloadTestResponseWriter{mode: "short"}
+	shortRequest := httptest.NewRequest(http.MethodGet, fileURL, nil)
+	mux.ServeHTTP(shortRecorder, shortRequest)
+	assertNoSentEvent(t, sentEvents, "short-write download")
+
+	if err := os.WriteFile(source, []byte("CHANGED"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := http.Get(fileURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.StatusCode != http.StatusGone {
+		t.Fatalf("changed source status=%d", changed.StatusCode)
+	}
+	_ = changed.Body.Close()
+	assertNoSentEvent(t, sentEvents, "changed source download")
+}
+
+func TestReceiveCompletionStillPublishesReceivedEvent(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := eventbus.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	receivedEvents := bus.Subscribe(ctx, eventbus.FileReceived, 1)
+	module := NewWithStoreAndBus(store, bus, nil)
 	mux := http.NewServeMux()
 	module.Routes(mux)
 	server := httptest.NewServer(mux)
@@ -1463,6 +1611,109 @@ func TestFileTransferEventsArePublishedOnce(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("file.received event was not published")
 	}
+}
+
+func TestDownloadCompletionRejectsNonFinalResponsesAndConditions(t *testing.T) {
+	digest := sha256.Sum256([]byte("event"))
+	file := File{ID: "file", Size: 5, SHA256: hex.EncodeToString(digest[:])}
+	for _, status := range []int{http.StatusPartialContent, http.StatusNotModified, http.StatusRequestedRangeNotSatisfiable} {
+		request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/share/token/files/file", nil)
+		writer := newDownloadResponseWriter(httptest.NewRecorder())
+		writer.status = status
+		writer.bytes = file.Size
+		_, _ = writer.digest.Write([]byte("event"))
+		if downloadCompleted(request, writer, file) {
+			t.Fatalf("status %d was treated as a completed download", status)
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/share/token/files/file", nil)
+	request.Header.Set("If-None-Match", "etag")
+	writer := newDownloadResponseWriter(httptest.NewRecorder())
+	writer.status = http.StatusOK
+	writer.bytes = file.Size
+	_, _ = writer.digest.Write([]byte("event"))
+	if downloadCompleted(request, writer, file) {
+		t.Fatal("conditional request was treated as a completed download")
+	}
+}
+
+func assertSentFileEvent(t *testing.T, events <-chan eventbus.Event, shareID string, file File, forbidden string) {
+	t.Helper()
+	select {
+	case event := <-events:
+		if event.Type != eventbus.FileSent {
+			t.Fatalf("unexpected sent event: %#v", event)
+		}
+		payload, ok := event.Data.(map[string]any)
+		if !ok || payload["share_id"] != shareID || payload["file_id"] != file.ID || payload["size"] != file.Size || len(payload) != 3 {
+			t.Fatalf("unsafe or incomplete sent event: %#v", event.Data)
+		}
+		encoded, _ := json.Marshal(event.Data)
+		if strings.Contains(string(encoded), forbidden) || strings.Contains(string(encoded), file.Name) {
+			t.Fatalf("sent event contains forbidden data: %s", encoded)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("completed download did not publish file.sent event")
+	}
+}
+
+func assertNoSentEvent(t *testing.T, events <-chan eventbus.Event, operation string) {
+	t.Helper()
+	select {
+	case event := <-events:
+		t.Fatalf("%s published an unexpected file.sent event: %#v", operation, event)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func browserShareRequest(t *testing.T, name string, content []byte, idempotencyKey string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("files", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(content); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/files/browser-shares", &body)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	request.Header.Set("Idempotency-Key", idempotencyKey)
+	request.RemoteAddr = "127.0.0.1:1234"
+	return request
+}
+
+type downloadTestResponseWriter struct {
+	header http.Header
+	status int
+	mode   string
+}
+
+func (w *downloadTestResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *downloadTestResponseWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *downloadTestResponseWriter) Write(p []byte) (int, error) {
+	if w.mode == "error" {
+		return 0, errors.New("injected response write failure")
+	}
+	if w.mode == "short" && len(p) > 0 {
+		return len(p) - 1, nil
+	}
+	return len(p), nil
 }
 
 func readBytes(response *http.Response) []byte {

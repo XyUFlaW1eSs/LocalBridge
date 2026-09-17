@@ -3,8 +3,10 @@ package files
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash"
 	"html/template"
 	"io"
 	"log/slog"
@@ -98,9 +100,6 @@ func (m *Module) CreateShare(paths []string, idempotencyKey string) (Share, erro
 		}
 	}
 	share, err := m.store.CreateShare(paths, idempotencyKey, time.Now().UTC())
-	if err == nil {
-		m.publishSent(share)
-	}
 	return share, err
 }
 
@@ -291,7 +290,6 @@ func (m *Module) handleCreateBrowserShare(w http.ResponseWriter, r *http.Request
 	cleanup = nil
 	share.URL, _ = m.publicURL(r, "/share/"+share.Token)
 	m.logger.Info("browser file share created", "share_id", share.ID, "file_count", len(share.Files), "total_bytes", total)
-	m.publishSent(share)
 	writeJSON(w, http.StatusCreated, share)
 }
 
@@ -507,7 +505,7 @@ func (m *Module) handlePublicShareMetadata(w http.ResponseWriter, r *http.Reques
 }
 
 func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
-	file, path, ok := m.store.SourceFile(strings.TrimSpace(r.PathValue("token")), strings.TrimSpace(r.PathValue("fileID")), time.Now().UTC())
+	shareID, file, path, ok := m.store.SourceFile(strings.TrimSpace(r.PathValue("token")), strings.TrimSpace(r.PathValue("fileID")), time.Now().UTC())
 	if !ok {
 		writeError(w, http.StatusNotFound, "file not found or share expired", requestID(r))
 		return
@@ -547,7 +545,11 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", file.MIMEType)
 	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+urlEscape(file.Name))
 	w.Header().Set("X-Content-SHA256", file.SHA256)
-	http.ServeContent(w, r, file.Name, time.Time{}, content)
+	tracked := newDownloadResponseWriter(w)
+	http.ServeContent(tracked, r, file.Name, time.Time{}, content)
+	if downloadCompleted(r, tracked, file) {
+		m.publishSentFile(shareID, file)
+	}
 }
 
 func (m *Module) handlePublicReceiver(w http.ResponseWriter, r *http.Request) {
@@ -704,15 +706,73 @@ func (m *Module) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (m *Module) publishSent(share Share) {
+func (m *Module) publishSentFile(shareID string, file File) {
 	if m.bus == nil {
 		return
 	}
 	m.bus.Publish(eventbus.Event{Type: eventbus.FileSent, Data: map[string]any{
-		"share_id":    share.ID,
-		"file_count":  len(share.Files),
-		"total_bytes": shareTotal(share),
+		"share_id": shareID,
+		"file_id":  file.ID,
+		"size":     file.Size,
 	}})
+}
+
+type downloadResponseWriter struct {
+	http.ResponseWriter
+	status   int
+	bytes    int64
+	writeErr error
+	digest   hash.Hash
+}
+
+func newDownloadResponseWriter(writer http.ResponseWriter) *downloadResponseWriter {
+	return &downloadResponseWriter{ResponseWriter: writer, digest: sha256.New()}
+}
+
+func (w *downloadResponseWriter) WriteHeader(status int) {
+	if w.status != 0 {
+		return
+	}
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *downloadResponseWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	n, err := w.ResponseWriter.Write(p)
+	if n > 0 && n <= len(p) {
+		w.bytes += int64(n)
+		_, _ = w.digest.Write(p[:n])
+	}
+	if err != nil && w.writeErr == nil {
+		w.writeErr = err
+	}
+	if n != len(p) && err == nil {
+		w.writeErr = io.ErrShortWrite
+		err = io.ErrShortWrite
+	}
+	return n, err
+}
+
+func downloadCompleted(r *http.Request, writer *downloadResponseWriter, file File) bool {
+	if r.Method != http.MethodGet || writer.status != http.StatusOK || writer.writeErr != nil || writer.bytes != file.Size || r.Context().Err() != nil {
+		return false
+	}
+	if hasAnyHeader(r, "Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range") {
+		return false
+	}
+	return constantTokenEqual(hex.EncodeToString(writer.digest.Sum(nil)), file.SHA256)
+}
+
+func hasAnyHeader(r *http.Request, names ...string) bool {
+	for _, name := range names {
+		if len(r.Header.Values(name)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func parseContentRange(value string) (int64, int64, int64, error) {

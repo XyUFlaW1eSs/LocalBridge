@@ -1,6 +1,11 @@
 package native
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
+)
 
 const (
 	trayCommandOpenShare    uint32 = 41001
@@ -57,4 +62,17 @@ func onceCallback(callback func()) func() {
 	}
 	var once sync.Once
 	return func() { once.Do(callback) }
+}
+
+func notificationSpec(eventType string, value settings.Settings) (string, bool) {
+	switch eventType {
+	case eventbus.FileSent:
+		return "文件下载完成", value.NotificationSound && value.SendSound
+	case eventbus.FileReceived:
+		return "文件接收完成", value.NotificationSound && value.ReceiveSound
+	case eventbus.FileReceiveRequested:
+		return "有文件等待接收确认", false
+	default:
+		return "", false
+	}
 }

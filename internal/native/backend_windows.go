@@ -235,16 +235,11 @@ func (b *platformBackend) Notify(event eventbus.Event, value settings.Settings) 
 	nid.InfoFlags = niifInfo | niifNoSound
 	title, _ := windows.UTF16FromString("LocalBridge")
 	copy(nid.InfoTitle[:], title)
-	messageText := "文件分享完成"
-	if event.Type == eventbus.FileReceived {
-		messageText = "文件接收完成"
-	} else if event.Type == eventbus.FileReceiveRequested {
-		messageText = "有文件等待接收确认"
-	}
+	messageText, sound := notificationSpec(event.Type, value)
 	message, _ := windows.UTF16FromString(messageText)
 	copy(nid.Info[:], message)
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
-	if value.NotificationSound && ((event.Type == eventbus.FileSent && value.SendSound) || (event.Type == eventbus.FileReceived && value.ReceiveSound)) {
+	if sound {
 		_, _, _ = procMessageBeep.Call(mbIconInformation)
 	}
 }

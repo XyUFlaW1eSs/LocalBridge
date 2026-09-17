@@ -42,6 +42,9 @@ func TestEmbeddedGUIResources(t *testing.T) {
 	if !strings.Contains(content, "文件分享") || strings.Contains(content, "cdn") {
 		t.Fatal("embedded GUI content is missing or uses an external CDN")
 	}
+	if !strings.Contains(content, "其他设备完整下载文件后播放提示音") || strings.Contains(content, "分享创建完成时播放提示音") {
+		t.Fatal("send notification setting does not describe completed downloads")
+	}
 	for _, required := range []string{
 		"/api/v1/files/receivers/active",
 		"/api/v1/files/receivers/ensure",

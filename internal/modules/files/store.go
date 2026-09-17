@@ -236,7 +236,7 @@ func (s *Store) PublicShare(token string, now time.Time) (Share, bool) {
 	return Share{}, false
 }
 
-func (s *Store) SourceFile(token, fileID string, now time.Time) (File, string, bool) {
+func (s *Store) SourceFile(token, fileID string, now time.Time) (string, File, string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireLocked(now)
@@ -246,11 +246,11 @@ func (s *Store) SourceFile(token, fileID string, now time.Time) (File, string, b
 		}
 		for _, file := range record.Files {
 			if file.ID == fileID {
-				return file.File, file.SourcePath, true
+				return record.ID, file.File, file.SourcePath, true
 			}
 		}
 	}
-	return File{}, "", false
+	return "", File{}, "", false
 }
 
 func (s *Store) CreateReceiver(now time.Time) (Receiver, error) {
