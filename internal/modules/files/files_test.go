@@ -178,6 +178,19 @@ func TestPublicSharePageRendersAllFilesWithSafeMediaPreviewsAndFallbacks(t *test
 	if page.StatusCode != http.StatusOK {
 		t.Fatalf("share page status=%d body=%s", page.StatusCode, html)
 	}
+	assertDynamicPageCSP(t, page, html)
+	page2, err := http.Get(server.URL + "/share/" + share.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html2 := readBody(page2)
+	if page2.StatusCode != http.StatusOK {
+		t.Fatalf("second share page status=%d body=%s", page2.StatusCode, html2)
+	}
+	assertDynamicPageCSP(t, page2, html2)
+	if page.Header.Get("Content-Security-Policy") == page2.Header.Get("Content-Security-Policy") {
+		t.Fatal("share page nonce was reused")
+	}
 	for _, file := range share.Files {
 		displayName := strings.ReplaceAll(file.Name, "&", "&amp;")
 		if !strings.Contains(html, displayName) || !strings.Contains(html, file.MIMEType) || !strings.Contains(html, "bytes") || !strings.Contains(html, fileURL("/share/"+share.Token, file.ID, false)) {
@@ -238,6 +251,9 @@ func TestDownloadAttachmentAndSafeInlineRangeBehavior(t *testing.T) {
 	ordinaryBody := readBytes(ordinary)
 	if ordinary.StatusCode != http.StatusOK || string(ordinaryBody) != "0123456789" || !strings.HasPrefix(ordinary.Header.Get("Content-Disposition"), "attachment;") || ordinary.Header.Get("X-Content-Type-Options") != "nosniff" || ordinary.Header.Get("Content-Length") != "10" {
 		t.Fatalf("ordinary download headers/body are incorrect: status=%d headers=%v body=%q", ordinary.StatusCode, ordinary.Header, ordinaryBody)
+	}
+	if ordinary.Header.Get("Content-Security-Policy") != "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox" || ordinary.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("ordinary download security headers are incorrect: %v", ordinary.Header)
 	}
 
 	headRequest, err := http.NewRequest(http.MethodHead, server.URL+"/share/"+share.Token+"/files/"+imageID, nil)
@@ -913,6 +929,7 @@ func TestReceiveHTTPRejectsTraversalAndBadRanges(t *testing.T) {
 		t.Fatalf("receive page failed: err=%v status=%d", err, receivePage.StatusCode)
 	}
 	receiveHTML := readBody(receivePage)
+	assertDynamicPageCSP(t, receivePage, receiveHTML)
 	if !strings.Contains(receiveHTML, "Idempotency-Key") || !strings.Contains(receiveHTML, "session_id") || !strings.Contains(receiveHTML, "sessionBatch") || !strings.Contains(receiveHTML, "await sendFile(file,batch.id)") || strings.Contains(receiveHTML, "await file.arrayBuffer()") {
 		t.Fatal("receive page does not expose resumable upload behavior without whole-file hashing")
 	}
@@ -1721,4 +1738,38 @@ func readBytes(response *http.Response) []byte {
 	_ = response.Body.Close()
 	return data
 }
+
+func assertDynamicPageCSP(t *testing.T, response *http.Response, html string) {
+	t.Helper()
+	csp := response.Header.Get("Content-Security-Policy")
+	if csp == "" || strings.Contains(csp, "unsafe-inline") || strings.Contains(csp, "unsafe-eval") || !strings.Contains(csp, "connect-src 'self'") {
+		t.Fatalf("dynamic page CSP is not strict: %q", csp)
+	}
+	stylePrefix := `<style nonce="`
+	styleStart := strings.Index(html, stylePrefix)
+	if styleStart < 0 {
+		t.Fatal("dynamic page style nonce is missing")
+	}
+	styleStart += len(stylePrefix)
+	styleEnd := strings.Index(html[styleStart:], `"`)
+	if styleEnd <= 0 {
+		t.Fatal("dynamic page style nonce is malformed")
+	}
+	styleNonce := html[styleStart : styleStart+styleEnd]
+	scriptPrefix := `<script nonce="`
+	scriptStart := strings.Index(html, scriptPrefix)
+	if scriptStart < 0 {
+		t.Fatal("dynamic page script nonce is missing")
+	}
+	scriptStart += len(scriptPrefix)
+	scriptEnd := strings.Index(html[scriptStart:], `"`)
+	if scriptEnd <= 0 {
+		t.Fatal("dynamic page script nonce is malformed")
+	}
+	scriptNonce := html[scriptStart : scriptStart+scriptEnd]
+	if len(styleNonce) != 64 || len(scriptNonce) != 64 || styleNonce != scriptNonce || !strings.Contains(csp, "style-src 'nonce-"+styleNonce+"'") || !strings.Contains(csp, "script-src 'nonce-"+scriptNonce+"'") {
+		t.Fatalf("CSP and HTML nonces do not match: style=%q script=%q csp=%q", styleNonce, scriptNonce, csp)
+	}
+}
+
 func readBody(response *http.Response) string { return string(readBytes(response)) }

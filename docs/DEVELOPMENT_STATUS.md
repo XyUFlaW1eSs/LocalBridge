@@ -25,12 +25,13 @@ The initial repository audit was performed against commit `e86770d` on 2026-09-1
 | Tray lifecycle logic | Completed | Close-to-tray policy, tray navigation, once-only exit requests, notification-loop cancellation, backend stop ordering, and stop-before-window behavior are isolated and tested. Windows and non-Windows targets build; real desktop interaction remains a manual verification boundary. |
 | Download-complete notification semantics | Completed | Share creation no longer emits `FileSent`. A safe event is emitted only after a non-conditional HTTP 200 GET writes the complete verified file without cancellation, short write, or error; HEAD and all Range responses are excluded. Native message/sound selection and GUI wording match download completion. |
 | Transactional Windows settings reconciliation | Completed | Settings updates serialize external appliers, rollback partial native changes in reverse order, persist only after successful application, and notify listeners only after commit. Registry/persistence/rollback failures return generic API errors without changing the stored value; startup still reconciles persisted settings. |
-| Automated Go tests | Completed | `go test -count=1 ./...` passed on Windows with Go 1.26.5. Seventeen test files cover the main modules. |
+| Browser request and response security | Completed | Unsafe browser requests enforce canonical same-origin `Origin`/Fetch Metadata checks while headerless Shortcuts/CLI traffic remains compatible. Global security headers, strict GUI CSP, per-response nonce CSP for capability pages, no-store handling, and share/receive token log redaction are covered by focused tests. |
+| Automated Go tests | Completed | `go test -count=1 ./...` passed on Windows with Go 1.26.5. Twenty test files cover the main modules. |
 | Build | Completed | The official `scripts/build.ps1` completed tests, vet, and a Windows executable build. The audit binary was 11,093,504 bytes. |
 
 ## In Progress
 
-Browser security stabilization: review and implement proportional same-origin/request protections and security headers without breaking public capability-token share/receive pages.
+Mobile upload browser compatibility: remove the receiver page's hard dependency on Web Crypto in non-secure LAN HTTP contexts while preserving stable resumable-upload keys and session grouping.
 
 ## Remaining Work
 
@@ -46,7 +47,7 @@ Browser security stabilization: review and implement proportional same-origin/re
 | Mobile upload page | Partially completed | Multi-file sequential upload, progress, approval polling, local resume state, and chunk resume exist. Browser/mobile runtime verification is still missing. |
 | Receive records | Completed | Windows displays a reusable upload QR/URL, groups one mobile multi-selection under a persistent expandable session, keeps pending/failed controls within that session, and avoids duplicate completed rows. Real-device UI verification remains outstanding. |
 | Settings behavior | Partially completed | Required toggles and LAN address selection persist; broad reset is confirmed and transactional with native integration. Malformed/oversized/future state recovers through a preserved diagnostic backup. Receive directory is not yet user-selectable, and real registry behavior still needs Windows smoke verification. |
-| Security validation | Partially completed | Transfer/path/token protections, Host-independent public URLs, and many security tests exist. Browser security headers/origin protection are not on `main`; an incomplete unreviewed patch remains in orphan worktree `e03a`. |
+| Security validation | Completed | Transfer/path/token protections, Host-independent public URLs, same-origin checks for browser writes, global response security headers, strict nonce-based capability-page CSP, and capability-token log redaction are implemented and tested. Real-device workflow verification remains a separate end-to-end boundary. |
 
 ### Windows integration
 
@@ -59,10 +60,11 @@ Browser security stabilization: review and implement proportional same-origin/re
 
 ### Stabilization and verification
 
-1. Add rendered desktop/mobile UI tests and Windows runtime smoke checks.
-2. Expand tests for LAN address filtering/selection, malformed settings recovery, browser security, receive grouping, and large-file behavior.
-3. Run race-sensitive and representative end-to-end transfer checks, including interruption/resume.
-4. Verify the required iPhone/iPad scenarios on real hardware or document the unavailable-hardware boundary explicitly.
+1. Repair and test mobile upload behavior when Web Crypto is unavailable on an HTTP LAN page.
+2. Add rendered desktop/mobile UI tests and Windows runtime smoke checks.
+3. Expand tests for large-file interruption/resume and representative local end-to-end transfer behavior.
+4. Run race-sensitive checks where the local Go environment supports them.
+5. Verify the required iPhone/iPad scenarios on real hardware or document the unavailable-hardware boundary explicitly.
 
 ### Build / Run / Release
 
@@ -75,22 +77,22 @@ Repository/documentation cleanup remains last, after functionality, stabilizatio
 
 ## Known Issues
 
-1. Browser security headers/origin protection are not yet accepted on `main`; the former `e03a` changes remain only as an unapplied `handoff-artifact` stash pending a fresh code-based implementation review.
+1. The mobile receive page's per-file resumable-upload key directly calls `crypto.subtle`; browsers that do not expose Web Crypto to a non-secure LAN HTTP page can fail before creating an upload. The session-level key already has a fallback, but the per-file key does not.
 2. The main worktree contains a pre-existing uncommitted `.gitignore` change; it is preserved as user-owned work.
 
 ## Verification State
 
 - Git: `main`; no additional local branches. The only preserved user-owned worktree change is `.gitignore`.
-- Tests: focused network/settings/files/app/web/native/launcher tests, settings recovery/failure/reset-listener/transaction tests, native registry apply/rollback tests, single-instance owner/contender/cancellation/release tests, tray close/routing/exit/stop tests, download-completion and no-false-positive event tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64. The race detector was unavailable because this Go environment has CGO disabled.
+- Tests: focused browser-origin/security-header/CSP/log-redaction tests, network/settings/files/app/web/native/launcher tests, settings recovery/failure/reset-listener/transaction tests, native registry apply/rollback tests, single-instance owner/contender/cancellation/release tests, tray close/routing/exit/stop tests, download-completion and no-false-positive event tests, mobile-page/inline-download tests, active-receiver/QR tests, receive-session and legacy-path migration tests, and `go test -count=1 ./...` passed on Windows/amd64. The race detector was unavailable because this Go environment has CGO disabled.
 - Lint/vet: `scripts/lint.ps1` passed; `scripts/build.ps1` also passed `go vet ./...`.
-- Build: official Windows build succeeded after transactional settings reconciliation. The affected settings/native packages also compiled as Linux/amd64 test binaries.
+- Build: official Windows build succeeded after browser security stabilization. The affected server/web/files packages also compiled as Linux/amd64 test binaries.
 - Executable smoke: `-version` and `-check-config -config configs/config.example.yaml` succeeded with redacted effective configuration output.
 - Runtime GUI smoke: not yet completed. A different installed LocalBridge executable is currently running on port 8899, and no Playwright package is installed in this repository.
 - Release verification: not run/accepted; current release workflow and `dist` contents require correction later.
 
 ## Current Task
 
-程序开发工程师: implement proportional browser-origin/request protections and response security headers while preserving public share/download/upload workflows.
+程序开发工程师: make mobile resumable-upload key generation work on non-secure LAN HTTP pages without weakening retry identity or session grouping.
 
 ## Next Task
 

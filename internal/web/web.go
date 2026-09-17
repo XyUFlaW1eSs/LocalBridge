@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const appContentSecurityPolicy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'none'; object-src 'none'"
+
 //go:embed static/*
 var staticFiles embed.FS
 
@@ -30,7 +32,10 @@ func redirectApp(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/app/", http.StatusTemporaryRedirect)
 }
 
-func serveIndex(w http.ResponseWriter, r *http.Request) { serve(w, r, "static/index.html") }
+func serveIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", appContentSecurityPolicy)
+	serve(w, r, "static/index.html")
+}
 
 func serveAsset(w http.ResponseWriter, r *http.Request) {
 	asset := strings.TrimPrefix(r.PathValue("asset"), "/")

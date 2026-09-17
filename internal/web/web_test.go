@@ -23,6 +23,9 @@ func TestEmbeddedGUIResources(t *testing.T) {
 		if response.StatusCode != http.StatusOK || len(data) == 0 {
 			t.Fatalf("asset %s status=%d bytes=%d", asset, response.StatusCode, len(data))
 		}
+		if asset == "/app/" && response.Header.Get("Content-Security-Policy") != appContentSecurityPolicy {
+			t.Fatalf("app CSP is not strict or was not applied: %q", response.Header.Get("Content-Security-Policy"))
+		}
 	}
 	response, err := http.Get(server.URL + "/app/../internal/config/config.go")
 	if err != nil {

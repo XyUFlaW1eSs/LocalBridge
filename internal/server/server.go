@@ -119,7 +119,7 @@ func NewWithTLS(address string, readTimeout, writeTimeout, idleTimeout time.Dura
 	if routes != nil {
 		routes(mux)
 	}
-	handler := requestIDMiddleware(requestLogging(logger, authentication(s, mux)))
+	handler := requestIDMiddleware(requestLogging(logger, browserSecurityMiddleware(s, authentication(s, mux))))
 	serverConfig := &http.Server{Addr: address, Handler: handler, ReadTimeout: readTimeout, WriteTimeout: writeTimeout, IdleTimeout: idleTimeout}
 	if tlsConfig.Enabled {
 		serverConfig.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{tlsConfig.Certificate}}
@@ -180,7 +180,7 @@ func requestLogging(logger *slog.Logger, next http.Handler) http.Handler {
 		started := time.Now()
 		capture := &responseCapture{ResponseWriter: w}
 		next.ServeHTTP(capture, r)
-		logger.Info("HTTP request", "request_id", requestIDFrom(r), "method", r.Method, "path", r.URL.Path, "remote", r.RemoteAddr, "status", capture.status(), "response_bytes", capture.bytes, "duration", time.Since(started).String())
+		logger.Info("HTTP request", "request_id", requestIDFrom(r), "method", r.Method, "path", redactRequestPath(r.URL.Path), "remote", r.RemoteAddr, "status", capture.status(), "response_bytes", capture.bytes, "duration", time.Since(started).String())
 	})
 }
 
