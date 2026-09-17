@@ -118,6 +118,10 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/files/shares/{id}/qr.png", m.handleShareQRImage)
 	mux.HandleFunc("GET /api/v1/files/receivers", m.handleListReceivers)
 	mux.HandleFunc("POST /api/v1/files/receivers", m.handleCreateReceiver)
+	mux.HandleFunc("POST /api/v1/files/receivers/ensure", m.handleEnsureReceiver)
+	mux.HandleFunc("GET /api/v1/files/receivers/active", m.handleActiveReceiver)
+	mux.HandleFunc("GET /api/v1/files/receivers/active/qr", m.handleReceiverQR)
+	mux.HandleFunc("GET /api/v1/files/receivers/active/qr.png", m.handleReceiverQRImage)
 	mux.HandleFunc("GET /api/v1/files/receives", m.handleListReceives)
 	mux.HandleFunc("DELETE /api/v1/files/receives/{id}", m.handleDeleteReceive)
 	mux.HandleFunc("POST /api/v1/files/uploads/{uploadID}/approve", m.handleApproveUpload)
@@ -382,8 +386,77 @@ func (m *Module) handleCreateReceiver(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create receive link", requestID(r))
 		return
 	}
-	receiver.URL, _ = m.publicURL(r, "/receive/"+receiver.Token)
-	writeJSON(w, http.StatusCreated, receiver)
+	writeJSON(w, http.StatusCreated, m.managementReceiver(receiver, r))
+}
+
+func (m *Module) handleEnsureReceiver(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	receiver, created, err := m.store.GetOrCreateReceiver(time.Now().UTC())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to ensure receive link", requestID(r))
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, m.managementReceiver(receiver, r))
+}
+
+func (m *Module) handleActiveReceiver(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	receiver, ok := m.store.ActiveReceiver(time.Now().UTC())
+	if !ok {
+		writeError(w, http.StatusNotFound, "no active receive link", requestID(r))
+		return
+	}
+	writeJSON(w, http.StatusOK, m.managementReceiver(receiver, r))
+}
+
+func (m *Module) handleReceiverQR(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	receiver, ok := m.store.ActiveReceiver(time.Now().UTC())
+	if !ok {
+		writeError(w, http.StatusNotFound, "no active receive link", requestID(r))
+		return
+	}
+	url, available := m.canonicalPublicURL(r, "/receive/"+receiver.Token)
+	if !available {
+		writeError(w, http.StatusServiceUnavailable, "no usable LAN address is available", requestID(r))
+		return
+	}
+	writeJSON(w, http.StatusOK, QRPayload{Version: 1, Type: "localbridge.receive", URL: url, ExpiresAt: receiver.ExpiresAt})
+}
+
+func (m *Module) handleReceiverQRImage(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	receiver, ok := m.store.ActiveReceiver(time.Now().UTC())
+	if !ok {
+		writeError(w, http.StatusNotFound, "no active receive link", requestID(r))
+		return
+	}
+	url, available := m.canonicalPublicURL(r, "/receive/"+receiver.Token)
+	if !available {
+		writeError(w, http.StatusServiceUnavailable, "no usable LAN address is available", requestID(r))
+		return
+	}
+	data, err := qrcode.Encode(url, qrcode.Medium, 256)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to generate QR image", requestID(r))
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (m *Module) handleListReceives(w http.ResponseWriter, r *http.Request) {
@@ -664,8 +737,16 @@ func parseContentRange(value string) (int64, int64, int64, error) {
 }
 
 func (m *Module) publicReceiver(receiver Receiver, r *http.Request) Receiver {
+	token := receiver.Token
 	receiver.Token = ""
-	receiver.URL, _ = m.publicURL(r, "/receive/"+r.PathValue("token"))
+	receiver.URL, _ = m.publicURL(r, "/receive/"+token)
+	return receiver
+}
+
+func (m *Module) managementReceiver(receiver Receiver, r *http.Request) Receiver {
+	token := receiver.Token
+	receiver.Token = ""
+	receiver.URL, _ = m.canonicalPublicURL(r, "/receive/"+token)
 	return receiver
 }
 
@@ -683,8 +764,15 @@ func (m *Module) publicURL(_ *http.Request, path string) (string, bool) {
 	}
 	// A module used without an application resolver cannot safely infer an
 	// authority from an untrusted Host header. A relative URL is a safe,
-	// backwards-compatible fallback for such embedders.
+	// backwards-compatible fallback for existing share embedders.
 	return path, true
+}
+
+func (m *Module) canonicalPublicURL(r *http.Request, path string) (string, bool) {
+	if m.publicBaseURLProvider == nil {
+		return "", false
+	}
+	return m.publicURL(r, path)
 }
 
 func wantsJSON(r *http.Request) bool {

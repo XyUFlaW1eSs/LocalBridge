@@ -38,7 +38,20 @@ func TestEmbeddedGUIResources(t *testing.T) {
 	}
 	data, _ := io.ReadAll(response.Body)
 	_ = response.Body.Close()
-	if !strings.Contains(string(data), "文件分享") || strings.Contains(string(data), "cdn") {
+	content := string(data)
+	if !strings.Contains(content, "文件分享") || strings.Contains(content, "cdn") {
 		t.Fatal("embedded GUI content is missing or uses an external CDN")
+	}
+	for _, required := range []string{
+		"/api/v1/files/receivers/active",
+		"/api/v1/files/receivers/ensure",
+		"/api/v1/files/receivers/active/qr",
+		"/api/v1/files/receivers/active/qr.png",
+		"class=\"receive-link\"",
+		"state.uploads.filter(u=>u.status!=='completed')",
+	} {
+		if !strings.Contains(content, required) {
+			t.Fatalf("embedded GUI is missing receive workflow contract %q", required)
+		}
 	}
 }

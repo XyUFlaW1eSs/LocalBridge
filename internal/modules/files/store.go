@@ -256,6 +256,61 @@ func (s *Store) CreateReceiver(now time.Time) (Receiver, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	receiver, err := newReceiver(now, s.cfg.ShareTTL)
+	if err != nil {
+		return Receiver{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.receivers[receiver.ID] = receiver
+	if err := s.saveLocked(); err != nil {
+		delete(s.receivers, receiver.ID)
+		return Receiver{}, err
+	}
+	return receiver, nil
+}
+
+// GetOrCreateReceiver returns the newest active receiver, creating one only
+// when no valid receiver remains. The lookup and creation are serialized so
+// concurrent GUI refreshes cannot create multiple active capability links.
+func (s *Store) GetOrCreateReceiver(now time.Time) (Receiver, bool, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireLocked(now)
+	if receiver, ok := activeReceiverLocked(s.receivers, now); ok {
+		return receiver, false, nil
+	}
+	receiver, err := newReceiver(now, s.cfg.ShareTTL)
+	if err != nil {
+		return Receiver{}, false, err
+	}
+	s.receivers[receiver.ID] = receiver
+	if err := s.saveLocked(); err != nil {
+		delete(s.receivers, receiver.ID)
+		return Receiver{}, false, err
+	}
+	return receiver, true, nil
+}
+
+// ActiveReceiver returns the newest valid receiver without creating a new
+// capability. It is used by management clients that want to distinguish a
+// missing/expired link from an explicit create request.
+func (s *Store) ActiveReceiver(now time.Time) (Receiver, bool) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expireLocked(now) {
+		_ = s.saveLocked()
+	}
+	return activeReceiverLocked(s.receivers, now)
+}
+
+func newReceiver(now time.Time, ttl time.Duration) (Receiver, error) {
 	id, err := randomID()
 	if err != nil {
 		return Receiver{}, err
@@ -264,15 +319,22 @@ func (s *Store) CreateReceiver(now time.Time) (Receiver, error) {
 	if err != nil {
 		return Receiver{}, err
 	}
-	receiver := Receiver{ID: id, Token: token, Status: shareStatusActive, CreatedAt: now, ExpiresAt: now.Add(s.cfg.ShareTTL)}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.receivers[id] = receiver
-	if err := s.saveLocked(); err != nil {
-		delete(s.receivers, id)
-		return Receiver{}, err
+	return Receiver{ID: id, Token: token, Status: shareStatusActive, CreatedAt: now, ExpiresAt: now.Add(ttl)}, nil
+}
+
+func activeReceiverLocked(receivers map[string]Receiver, now time.Time) (Receiver, bool) {
+	var active Receiver
+	found := false
+	for _, receiver := range receivers {
+		if receiver.Status != shareStatusActive || !receiver.ExpiresAt.After(now) {
+			continue
+		}
+		if !found || receiver.CreatedAt.After(active.CreatedAt) {
+			active = receiver
+			found = true
+		}
 	}
-	return receiver, nil
+	return active, found
 }
 
 func (s *Store) ListReceivers(now time.Time) []Receiver {

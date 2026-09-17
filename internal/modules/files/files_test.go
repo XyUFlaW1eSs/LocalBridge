@@ -377,16 +377,39 @@ func TestPublicURLsUseCanonicalBaseAndNeverEchoForgedHost(t *testing.T) {
 	if err := json.Unmarshal(receiverRecorder.Body.Bytes(), &receiver); err != nil {
 		t.Fatal(err)
 	}
-	receiverExpected := "http://192.168.60.9:8899/receive/" + receiver.Token
-	if receiver.URL != receiverExpected || strings.Contains(receiver.URL, "attacker.example") {
+	if receiver.Token != "" || !strings.HasPrefix(receiver.URL, "http://192.168.60.9:8899/receive/") || strings.Contains(receiver.URL, "attacker.example") {
 		t.Fatalf("receiver URL used an unsafe authority: %q", receiver.URL)
 	}
-	receiverMetadataRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/receive/"+receiver.Token+"/metadata", nil)
+	receiverExpected := receiver.URL
+	receiverToken := strings.TrimPrefix(receiver.URL, "http://192.168.60.9:8899/receive/")
+	if receiverToken == "" || strings.Contains(receiverToken, "/") {
+		t.Fatalf("receiver URL did not contain a capability token: %q", receiver.URL)
+	}
+	receiverMetadataRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/receive/"+receiverToken+"/metadata", nil)
 	receiverMetadataRecorder := httptest.NewRecorder()
 	mux.ServeHTTP(receiverMetadataRecorder, receiverMetadataRequest)
 	var receiverMetadata Receiver
 	if receiverMetadataRecorder.Code != http.StatusOK || json.Unmarshal(receiverMetadataRecorder.Body.Bytes(), &receiverMetadata) != nil || receiverMetadata.URL != receiverExpected {
 		t.Fatalf("public receiver metadata URL mismatch: status=%d body=%s", receiverMetadataRecorder.Code, receiverMetadataRecorder.Body.String())
+	}
+	receiverQRRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/api/v1/files/receivers/active/qr", nil)
+	receiverQRRequest.RemoteAddr = "127.0.0.1:1234"
+	receiverQRRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(receiverQRRecorder, receiverQRRequest)
+	var receiverQR QRPayload
+	if receiverQRRecorder.Code != http.StatusOK || json.Unmarshal(receiverQRRecorder.Body.Bytes(), &receiverQR) != nil || receiverQR.URL != receiverExpected || strings.Contains(receiverQR.URL, "attacker.example") {
+		t.Fatalf("receiver QR JSON used an unsafe authority: status=%d body=%s", receiverQRRecorder.Code, receiverQRRecorder.Body.String())
+	}
+	receiverPNGRequest := httptest.NewRequest(http.MethodGet, "http://attacker.example:4444/api/v1/files/receivers/active/qr.png", nil)
+	receiverPNGRequest.RemoteAddr = "127.0.0.1:1234"
+	receiverPNGRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(receiverPNGRecorder, receiverPNGRequest)
+	expectedReceiverPNG, err := qrcode.Encode(receiverExpected, qrcode.Medium, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receiverPNGRecorder.Code != http.StatusOK || receiverPNGRecorder.Header().Get("Content-Type") != "image/png" || !bytes.Equal(receiverPNGRecorder.Body.Bytes(), expectedReceiverPNG) || bytes.Contains(receiverPNGRecorder.Body.Bytes(), []byte("attacker.example")) {
+		t.Fatalf("receiver QR PNG used an unsafe authority: status=%d type=%q", receiverPNGRecorder.Code, receiverPNGRecorder.Header().Get("Content-Type"))
 	}
 }
 
@@ -447,14 +470,171 @@ func TestConfiguredResolverWithoutLANAddressRefusesQRAndReturnsEmptyURLs(t *test
 	if err := json.Unmarshal(receiver.Body.Bytes(), &createdReceiver); err != nil {
 		t.Fatal(err)
 	}
-	if createdReceiver.URL != "" {
+	if createdReceiver.URL != "" || createdReceiver.Token != "" {
 		t.Fatalf("restricted receiver exposed URL %q", createdReceiver.URL)
 	}
+	activeReceiver, ok := store.ActiveReceiver(time.Now().UTC())
+	if !ok {
+		t.Fatal("restricted receiver was not persisted")
+	}
 	receiverMetadata := httptest.NewRecorder()
-	mux.ServeHTTP(receiverMetadata, httptest.NewRequest(http.MethodGet, "/receive/"+createdReceiver.Token+"/metadata", nil))
+	mux.ServeHTTP(receiverMetadata, httptest.NewRequest(http.MethodGet, "/receive/"+activeReceiver.Token+"/metadata", nil))
 	var publicReceiver Receiver
 	if receiverMetadata.Code != http.StatusOK || json.Unmarshal(receiverMetadata.Body.Bytes(), &publicReceiver) != nil || publicReceiver.URL != "" {
 		t.Fatalf("restricted receiver metadata exposed URL: status=%d body=%s", receiverMetadata.Code, receiverMetadata.Body.String())
+	}
+}
+
+func TestActiveReceiverManagementReusesCapabilityAndGeneratesOfflineQR(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	module.SetPublicBaseURLProvider(func() string { return "http://192.168.60.9:8899" })
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	request := func(method, target string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, nil)
+		r.RemoteAddr = "127.0.0.1:4321"
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, r)
+		return recorder
+	}
+
+	if response := request(http.MethodGet, "/api/v1/files/receivers/active"); response.Code != http.StatusNotFound {
+		t.Fatalf("missing active receiver status=%d body=%s", response.Code, response.Body.String())
+	}
+	created := request(http.MethodPost, "/api/v1/files/receivers")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create receiver status=%d body=%s", created.Code, created.Body.String())
+	}
+	var receiver Receiver
+	if err := json.Unmarshal(created.Body.Bytes(), &receiver); err != nil {
+		t.Fatal(err)
+	}
+	if receiver.Token != "" || !strings.HasPrefix(receiver.URL, "http://192.168.60.9:8899/receive/") {
+		t.Fatalf("management response leaked or omitted receiver capability: %#v", receiver)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(created.Body.Bytes(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := fields["token"]; exists {
+		t.Fatalf("management response included raw token field: %s", created.Body.String())
+	}
+
+	active := request(http.MethodGet, "/api/v1/files/receivers/active")
+	if active.Code != http.StatusOK {
+		t.Fatalf("active receiver status=%d body=%s", active.Code, active.Body.String())
+	}
+	var reused Receiver
+	if err := json.Unmarshal(active.Body.Bytes(), &reused); err != nil {
+		t.Fatal(err)
+	}
+	if reused.ID != receiver.ID || reused.URL != receiver.URL || reused.Token != "" {
+		t.Fatalf("active receiver was not reused safely: created=%#v active=%#v", receiver, reused)
+	}
+	createdAgain := request(http.MethodPost, "/api/v1/files/receivers/ensure")
+	if createdAgain.Code != http.StatusOK {
+		t.Fatalf("ensure receiver status=%d body=%s", createdAgain.Code, createdAgain.Body.String())
+	}
+	var reusedAgain Receiver
+	if err := json.Unmarshal(createdAgain.Body.Bytes(), &reusedAgain); err != nil {
+		t.Fatal(err)
+	}
+	if reusedAgain.ID != receiver.ID || reusedAgain.URL != receiver.URL {
+		t.Fatalf("second create made a new active receiver: %#v %#v", receiver, reusedAgain)
+	}
+	reloaded, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, ok := reloaded.ActiveReceiver(time.Now().UTC())
+	if !ok || persisted.ID != receiver.ID || persisted.Token == "" {
+		t.Fatalf("active receiver was not reusable after restart: %#v ok=%v", persisted, ok)
+	}
+	compatStore, err := NewStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compatModule := NewWithStore(compatStore, nil)
+	compatMux := http.NewServeMux()
+	compatModule.Routes(compatMux)
+	firstCreate := httptest.NewRecorder()
+	firstRequest := httptest.NewRequest(http.MethodPost, "/api/v1/files/receivers", nil)
+	firstRequest.RemoteAddr = "127.0.0.1:4321"
+	compatMux.ServeHTTP(firstCreate, firstRequest)
+	secondCreate := httptest.NewRecorder()
+	secondRequest := httptest.NewRequest(http.MethodPost, "/api/v1/files/receivers", nil)
+	secondRequest.RemoteAddr = "127.0.0.1:4321"
+	compatMux.ServeHTTP(secondCreate, secondRequest)
+	var firstReceiver, secondReceiver Receiver
+	if firstCreate.Code != http.StatusCreated || secondCreate.Code != http.StatusCreated || json.Unmarshal(firstCreate.Body.Bytes(), &firstReceiver) != nil || json.Unmarshal(secondCreate.Body.Bytes(), &secondReceiver) != nil || firstReceiver.ID == secondReceiver.ID {
+		t.Fatalf("legacy create semantics changed: first=%d/%s second=%d/%s", firstCreate.Code, firstCreate.Body.String(), secondCreate.Code, secondCreate.Body.String())
+	}
+	list := request(http.MethodGet, "/api/v1/files/receivers")
+	if list.Code != http.StatusOK || strings.Contains(list.Body.String(), `"token"`) {
+		t.Fatalf("receiver list leaked token data: status=%d body=%s", list.Code, list.Body.String())
+	}
+
+	qr := request(http.MethodGet, "/api/v1/files/receivers/active/qr")
+	if qr.Code != http.StatusOK {
+		t.Fatalf("receiver QR JSON status=%d body=%s", qr.Code, qr.Body.String())
+	}
+	var payload QRPayload
+	if err := json.Unmarshal(qr.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Version != 1 || payload.Type != "localbridge.receive" || payload.URL != receiver.URL {
+		t.Fatalf("unexpected receiver QR payload: %#v", payload)
+	}
+	png := request(http.MethodGet, "/api/v1/files/receivers/active/qr.png")
+	if png.Code != http.StatusOK || png.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("receiver QR PNG status/type=%d/%q", png.Code, png.Header().Get("Content-Type"))
+	}
+	expectedPNG, err := qrcode.Encode(receiver.URL, qrcode.Medium, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(png.Body.Bytes(), expectedPNG) {
+		t.Fatal("receiver QR PNG was not generated from the canonical capability URL")
+	}
+
+	store.mu.Lock()
+	for id, value := range store.receivers {
+		value.ExpiresAt = time.Now().UTC().Add(-time.Minute)
+		store.receivers[id] = value
+	}
+	store.mu.Unlock()
+	if response := request(http.MethodGet, "/api/v1/files/receivers/active/qr"); response.Code != http.StatusNotFound {
+		t.Fatalf("expired receiver QR status=%d body=%s", response.Code, response.Body.String())
+	}
+	if response := request(http.MethodGet, "/api/v1/files/receivers/active/qr.png"); response.Code != http.StatusNotFound {
+		t.Fatalf("expired receiver QR PNG status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	noLANStore, err := NewStore(testConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noLANReceiver, err := noLANStore.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	noLANModule := NewWithStore(noLANStore, nil)
+	noLANModule.SetPublicBaseURLProvider(func() string { return "" })
+	noLANMux := http.NewServeMux()
+	noLANModule.Routes(noLANMux)
+	for _, target := range []string{"/api/v1/files/receivers/active/qr", "/api/v1/files/receivers/active/qr.png"} {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.RemoteAddr = "127.0.0.1:4321"
+		recorder := httptest.NewRecorder()
+		noLANMux.ServeHTTP(recorder, r)
+		if recorder.Code != http.StatusServiceUnavailable || bytes.Contains(recorder.Body.Bytes(), []byte(noLANReceiver.Token)) {
+			t.Fatalf("no-LAN receiver QR target=%s status=%d body=%s", target, recorder.Code, recorder.Body.String())
+		}
 	}
 }
 

@@ -18,12 +18,13 @@ The initial repository audit was performed against commit `e86770d` on 2026-09-1
 | Settings persistence baseline | Completed | Versioned JSON storage, defaults, updates, reset, and listeners are implemented and the normal persistence/reset path is tested. |
 | LAN-reachable public addressing | Completed | Deterministic interface discovery excludes unusable addresses, deprioritizes virtual/VPN adapters, supports persisted explicit selection with safe fallback, and constructs canonical share/receive URLs independently of the request Host. Focused tests cover IPv4/IPv6, forged Host, QR JSON/PNG, persistence, fallback, and no-address behavior. |
 | Mobile share page | Completed | The session page lists all files, provides no-JavaScript open/download links, safely previews approved raster/video types, preserves attachment downloads and Range/HEAD semantics, and offers URL-based system sharing only as progressive enhancement. Active content such as HTML/SVG is not served inline. |
+| Mobile upload entry | Completed | The Windows receive view ensures and reuses one active receiver, displays its canonical LAN URL and offline QR code, hides capability tokens as standalone fields, handles no-LAN state explicitly, and avoids duplicate rendering of completed uploads. |
 | Automated Go tests | Completed | `go test -count=1 ./...` passed on Windows with Go 1.26.5. Seventeen test files cover the main modules. |
 | Build | Completed | The official `scripts/build.ps1` completed tests, vet, and a Windows executable build. The audit binary was 11,093,504 bytes. |
 
 ## In Progress
 
-Receive-page workflow: expose a LAN upload URL and QR code in the Windows GUI, remove duplicate completed rows, and preserve approval/resume behavior.
+Receive-session grouping: files selected in one mobile operation must share a persistent receive-session identity and appear as one expandable Windows history entry.
 
 ## Remaining Work
 
@@ -37,7 +38,7 @@ Receive-page workflow: expose a LAN upload URL and QR code in the Windows GUI, r
 | QR sharing and public URL generation | Completed | QR JSON/PNG and share/receive metadata use one canonical LAN base URL. The GUI exposes automatic or explicit address selection; no eligible address yields an explicit unavailable state rather than an invalid QR. Real-phone scanning remains an end-to-end verification item. |
 | Mobile share page | Completed | Lists every session file with MIME/size, safe image/video presentation, open/download fallbacks, and progressive URL sharing. Browser/iPhone media and share interaction still requires hardware E2E verification. |
 | Mobile upload page | Partially completed | Multi-file sequential upload, progress, approval polling, local resume state, and chunk resume exist. Browser/mobile runtime verification is still missing. |
-| Receive records | Broken / requires correction | Windows UI concatenates completed uploads and receive records, so completed files can appear twice. Required grouping for files from one mobile selection is not modeled. |
+| Receive records | Partially completed | Windows displays a reusable upload QR/URL and no longer duplicates completed uploads. Required grouping for all files from one mobile selection is not yet modeled. |
 | Settings behavior | Partially completed | Required toggles and LAN address selection exist and persist. Reset lacks a confirmation step; malformed settings currently fail application initialization instead of recovering safely. Receive directory is not user-selectable. |
 | Security validation | Partially completed | Transfer/path/token protections, Host-independent public URLs, and many security tests exist. Browser security headers/origin protection are not on `main`; an incomplete unreviewed patch remains in orphan worktree `e03a`. |
 
@@ -68,28 +69,28 @@ Repository/documentation cleanup remains last, after functionality, stabilizatio
 
 ## Known Issues
 
-1. Completed receive entries can be rendered twice in the desktop UI, and the receive page lacks its required upload QR/URL workflow.
+1. Files from one mobile multi-selection are still stored and rendered as unrelated receive entries rather than one expandable receive session.
 2. Restoring all settings does not ask for confirmation.
 3. Malformed settings JSON prevents startup.
 4. Explorer context-menu wording does not match the product requirement.
 5. Download-complete notification semantics are not implemented; current send notification means share creation.
-6. A detached orphan worktree at `C:\Users\boyji\.codex\worktrees\e03a\LocalBridge` contains uncommitted, incomplete browser-security changes. It must be reviewed and either integrated in the correct later task or discarded; it is not accepted code.
+6. The former `e03a` browser-security changes are preserved as an unapplied `handoff-artifact` stash and are not accepted code.
 7. The main worktree contains a pre-existing uncommitted `.gitignore` change; it is preserved as user-owned work.
 
 ## Verification State
 
 - Git: `main` at `e86770d`; no additional local branches. Main has user-owned modifications to `AGENTS.md` and `.gitignore`.
-- Tests: focused network/settings/files/app tests, mobile-page/inline-download tests, and `go test -count=1 ./...` passed on Windows/amd64.
+- Tests: focused network/settings/files/app/web tests, mobile-page/inline-download tests, active-receiver/QR tests, and `go test -count=1 ./...` passed on Windows/amd64.
 - Lint/vet: `scripts/lint.ps1` passed; `scripts/build.ps1` also passed `go vet ./...`.
-- Build: official Windows build succeeded after the mobile share-page implementation; reviewed audit executable size was 11,134,464 bytes.
+- Build: official Windows build succeeded after the receive-entry implementation; reviewed audit executable size was 11,153,408 bytes.
 - Executable smoke: `-version` and `-check-config -config configs/config.example.yaml` succeeded with redacted effective configuration output.
 - Runtime GUI smoke: not yet completed. A different installed LocalBridge executable is currently running on port 8899, and no Playwright package is installed in this repository.
 - Release verification: not run/accepted; current release workflow and `dist` contents require correction later.
 
 ## Current Task
 
-程序开发工程师: expose the mobile upload URL and QR code in the Windows receive view and eliminate duplicate rendering of completed uploads while preserving receive approval and resumable-upload behavior.
+程序开发工程师: add persistent receive-session grouping so one mobile multi-file selection is represented by one expandable session in Windows without changing offset-based upload correctness.
 
 ## Next Task
 
-Add explicit receive-session grouping for files selected in one mobile operation, with migration-compatible persistence and grouped Windows history.
+Harden settings reset and malformed-settings recovery, including confirmation in the GUI and Windows integration reconciliation.
