@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -14,7 +15,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/XyUFlaW1eSs/LocalBridge/internal/app"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/credentials"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/diagnostics"
@@ -85,50 +85,14 @@ func main() {
 			slog.Error("invalid share selection", "error", err)
 			os.Exit(2)
 		}
-		if reached, apiErr := shareViaRunningService(cfg, paths); reached {
-			if apiErr != nil {
-				slog.Error("failed to share files through running LocalBridge", "error", apiErr)
-				os.Exit(1)
-			}
-			_ = native.OpenURL(fmt.Sprintf("%s://127.0.0.1:%d/app/#shares", serverScheme(cfg), cfg.Server.Port))
-			return
-		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	executable, _ := os.Executable()
-	runtime, err := app.NewWithOptions(cfg, app.Options{ConfigPath: *configPath, Executable: executable})
-	if err != nil {
-		slog.Error("failed to initialize application", "error", err)
+	if err := runLocalBridge(ctx, cfg, *configPath, executable, *shareFiles, paths); err != nil {
+		slog.Error("LocalBridge did not start", "error", err)
 		os.Exit(1)
 	}
-	if err := runtime.Start(ctx); err != nil {
-		runtime.Logger().Error("failed to start application", "error", err)
-		os.Exit(1)
-	}
-	runtime.Logger().Info("LocalBridge started", "version", version.Value)
-	if *shareFiles {
-		if _, err := runtime.SharePaths(paths, fmt.Sprintf("explorer-%d-%d", os.Getpid(), time.Now().UnixNano())); err != nil {
-			runtime.Logger().Error("failed to create Explorer file share", "error", err)
-			stop()
-		} else if err := runtime.OpenGUI("shares"); err != nil {
-			runtime.Logger().Warn("failed to open file-share GUI", "error", err)
-		}
-	} else if err := runtime.OpenGUI(""); err != nil {
-		runtime.Logger().Warn("failed to open GUI", "error", err)
-	}
-	select {
-	case <-ctx.Done():
-	case <-runtime.ExitRequests():
-		stop()
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := runtime.Shutdown(shutdownCtx); err != nil {
-		runtime.Logger().Error("shutdown failed", "error", err)
-		os.Exit(1)
-	}
-	runtime.Logger().Info("LocalBridge stopped")
 }
 
 func runCredentialOperation(cfg config.Config, action, name string, protector credentials.Protector, input func() ([]byte, error), output io.Writer) (int, error) {
@@ -195,7 +159,19 @@ func runCredentialOperation(cfg config.Config, action, name string, protector cr
 	return 0, nil
 }
 
+func newShareIdempotencyKey() string {
+	return fmt.Sprintf("explorer-%d-%d", os.Getpid(), time.Now().UnixNano())
+}
+
 func shareViaRunningService(cfg config.Config, paths []string) (bool, error) {
+	return shareViaRunningServiceWithContext(context.Background(), cfg, paths, newShareIdempotencyKey())
+}
+
+func shareViaRunningServiceWithKey(cfg config.Config, paths []string, idempotencyKey string) (bool, error) {
+	return shareViaRunningServiceWithContext(context.Background(), cfg, paths, idempotencyKey)
+}
+
+func shareViaRunningServiceWithContext(ctx context.Context, cfg config.Config, paths []string, idempotencyKey string) (bool, error) {
 	files := make([]map[string]string, 0, len(paths))
 	for _, path := range paths {
 		files = append(files, map[string]string{"path": path})
@@ -216,20 +192,23 @@ func shareViaRunningService(cfg config.Config, paths []string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	request, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s://127.0.0.1:%d/api/v1/files/shares", serverScheme(cfg), cfg.Server.Port), bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s://127.0.0.1:%d/api/v1/files/shares", serverScheme(cfg), cfg.Server.Port), bytes.NewReader(body))
 	if err != nil {
 		return false, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Idempotency-Key", fmt.Sprintf("explorer-%d-%d", os.Getpid(), time.Now().UnixNano()))
+	if idempotencyKey == "" {
+		return false, errors.New("share idempotency key must not be empty")
+	}
+	request.Header.Set("Idempotency-Key", idempotencyKey)
 	response, err := client.Do(request)
 	if err != nil {
 		return false, nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return true, fmt.Errorf("service returned %s: %s", response.Status, bytes.TrimSpace(message))
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return true, fmt.Errorf("service returned %s", response.Status)
 	}
 	return true, nil
 }

@@ -123,3 +123,43 @@ func TestQuoteWindowsArgRejectsNewlines(t *testing.T) {
 		t.Fatalf("unexpected quoted argument %q err=%v", quoted, err)
 	}
 }
+
+func TestInstanceNameDoesNotExposeIdentity(t *testing.T) {
+	name := InstanceName("https", `127.0.0.1:8899`)
+	if name == "" || strings.Contains(name, "127.0.0.1") || strings.Contains(name, "8899") {
+		t.Fatalf("instance name exposed listener identity: %q", name)
+	}
+	if name != InstanceName("HTTPS", "127.0.0.1:8899") {
+		t.Fatal("instance name is not stable across scheme casing")
+	}
+	if name == InstanceName("https", "127.0.0.1:8900") {
+		t.Fatal("different listener ports share an instance name")
+	}
+}
+
+func TestInstanceLeaseExcludesContenderAndReleases(t *testing.T) {
+	name := InstanceName("http", t.Name())
+	owner, err := AcquireInstance(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Release()
+	if _, err := AcquireInstance(name); !errors.Is(err, ErrInstanceAlreadyRunning) {
+		t.Fatalf("contender error=%v", err)
+	}
+	released := make(chan error, 1)
+	go func() { released <- owner.Release() }()
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := AcquireInstance(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.Release(); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -13,7 +13,7 @@ const (
 	explorerKey     = `Software\Classes\*\shell\LocalBridgeShare\command`
 	explorerMenuKey = `Software\Classes\*\shell\LocalBridgeShare`
 	registryValue   = "LocalBridge"
-	explorerLabel   = "通过 LocalBridge 分享"
+	explorerLabel   = "通过 Su~ 分享"
 )
 
 type Registry interface {
