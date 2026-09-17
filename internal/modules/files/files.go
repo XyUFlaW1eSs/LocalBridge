@@ -8,8 +8,10 @@ import (
 	"html/template"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -458,8 +460,18 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGone, "source file content changed", requestID(r))
 		return
 	}
+	inline := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("disposition")), "inline")
+	if inline && !safeInlineMIME(file.MIMEType) {
+		writeError(w, http.StatusBadRequest, "inline preview is not allowed for this file type", requestID(r))
+		return
+	}
+	disposition := "attachment"
+	if inline {
+		disposition = "inline"
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", file.MIMEType)
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+urlEscape(file.Name))
+	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+urlEscape(file.Name))
 	w.Header().Set("X-Content-SHA256", file.SHA256)
 	http.ServeContent(w, r, file.Name, time.Time{}, content)
 }
@@ -687,6 +699,61 @@ func shareTotal(share Share) int64 {
 	return total
 }
 
+func safeInlineMIME(value string) bool {
+	mediaType := normalizedMIME(value)
+	if safeImageMIME(mediaType) || safeVideoMIME(mediaType) {
+		return true
+	}
+	switch mediaType {
+	case "application/pdf", "text/plain", "text/csv", "text/tab-separated-values":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizedMIME(value string) string {
+	mediaType, _, err := mime.ParseMediaType(value)
+	if err != nil {
+		mediaType = strings.TrimSpace(strings.SplitN(value, ";", 2)[0])
+	}
+	return strings.ToLower(mediaType)
+}
+
+func previewImageMIME(value string) bool {
+	return safeImageMIME(normalizedMIME(value))
+}
+
+func previewVideoMIME(value string) bool {
+	return safeVideoMIME(normalizedMIME(value))
+}
+
+func safeImageMIME(value string) bool {
+	switch value {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+func safeVideoMIME(value string) bool {
+	switch value {
+	case "video/mp4", "video/webm", "video/ogg", "video/quicktime", "video/mpeg":
+		return true
+	default:
+		return false
+	}
+}
+
+func fileURL(base, fileID string, inline bool) string {
+	path := strings.TrimRight(base, "/") + "/files/" + url.PathEscape(fileID)
+	if inline {
+		return path + "?disposition=inline"
+	}
+	return path
+}
+
 func urlEscape(value string) string {
 	const chars = "0123456789ABCDEF"
 	var result strings.Builder
@@ -703,8 +770,13 @@ func urlEscape(value string) string {
 	return result.String()
 }
 
-var sharePage = template.Must(template.New("share").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge share</title><style>body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}li{margin:14px 0}a{color:#0a66c2;word-break:break-word}.meta{color:#5f6b76;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Shared files</p><ul>{{range .Share.Files}}<li><a download href="{{$.Base}}/files/{{.ID}}">{{.Name}}</a><div class="meta">{{.Size}} bytes · {{.MIMEType}}</div></li>{{end}}</ul><p class="meta">Expires {{.Share.ExpiresAt}}</p></main></body></html>`))
+var sharePage = template.Must(template.New("share").Funcs(template.FuncMap{
+	"imageMIME":  previewImageMIME,
+	"videoMIME":  previewVideoMIME,
+	"inlineMIME": safeInlineMIME,
+	"fileURL":    fileURL,
+}).Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge share</title><style>body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}.files{list-style:none;padding:0;margin:20px 0}.file-card{margin:14px 0;padding:16px;border:1px solid #dbe4e7;border-radius:14px;background:#fff}.file-name{display:block;overflow-wrap:anywhere}.media-preview{display:block;margin:14px 0}.media-preview img,.media-preview video{display:block;max-width:100%;max-height:52vh;border-radius:10px;background:#edf1f3}video{width:100%}.meta{color:#5f6b76;font-size:14px;overflow-wrap:anywhere}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}.actions a,.actions button{font:inherit;color:#0a66c2;word-break:break-word}.actions button{border:0;background:transparent;padding:0;cursor:pointer}.share-status{min-height:1.4em;color:#8a4b12;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Shared files · {{len .Share.Files}}</p><ul class="files">{{range .Share.Files}}<li class="file-card"><strong class="file-name">{{.Name}}</strong><div class="meta">{{.Size}} bytes · {{.MIMEType}}</div>{{if imageMIME .MIMEType}}<a class="media-preview" target="_blank" rel="noopener" href="{{fileURL $.Base .ID true}}"><img loading="lazy" decoding="async" src="{{fileURL $.Base .ID true}}" alt="{{.Name}}"></a>{{end}}{{if videoMIME .MIMEType}}<video controls preload="metadata" playsinline src="{{fileURL $.Base .ID true}}"></video>{{end}}<div class="actions"><a target="_blank" rel="noopener" href="{{if inlineMIME .MIMEType}}{{fileURL $.Base .ID true}}{{else}}{{fileURL $.Base .ID false}}{{end}}">打开</a><a download href="{{fileURL $.Base .ID false}}">下载</a><button type="button" data-share data-url="{{fileURL $.Base .ID false}}" data-name="{{.Name}}" hidden>系统分享</button></div></li>{{end}}</ul><p id="share-status" class="share-status" aria-live="polite"></p><p class="meta">Expires {{.Share.ExpiresAt}}</p><script>(function(){const status=document.querySelector('#share-status');const buttons=document.querySelectorAll('[data-share]');const supported=window.isSecureContext===true&&typeof navigator.share==='function';buttons.forEach(button=>{button.hidden=!supported;button.addEventListener('click',async()=>{const url=new URL(button.dataset.url,document.baseURI).href;try{if(typeof navigator.canShare==='function'&&!navigator.canShare({url}))throw new Error('This URL cannot be shared here.');await navigator.share({title:button.dataset.name,url});}catch(error){if(error&&error.name==='AbortError')return;status.textContent='系统分享不可用，请使用打开或下载。';}})});})();</script></main></body></html>`))
 
 var receiverPage = template.Must(template.New("receiver").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge receive</title><style>body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}input,button{font:inherit;padding:10px;margin:8px 0;width:100%}progress{width:100%;height:20px}.meta{color:#5f6b76;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Select files to send to this Windows device.</p><input id="files" type="file" multiple><button id="send">Send files</button><p id="status" class="meta"></p><progress id="progress" value="0" max="1" hidden></progress><script>

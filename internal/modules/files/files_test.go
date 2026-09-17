@@ -139,6 +139,163 @@ func TestShareMetadataDownloadRangeAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestPublicSharePageRendersAllFilesWithSafeMediaPreviewsAndFallbacks(t *testing.T) {
+	cfg := testConfig(t)
+	root := t.TempDir()
+	paths := []string{
+		filepath.Join(root, "photo.png"),
+		filepath.Join(root, "clip.mp4"),
+		filepath.Join(root, "notes.txt"),
+		filepath.Join(root, "manual.pdf"),
+		filepath.Join(root, "danger.html"),
+		filepath.Join(root, "amp&name.txt"),
+	}
+	contents := []byte("safe test content")
+	for _, path := range paths {
+		if err := os.WriteFile(path, contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := store.CreateShare(paths, "mobile-page", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	page, err := http.Get(server.URL + "/share/" + share.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := readBody(page)
+	if page.StatusCode != http.StatusOK {
+		t.Fatalf("share page status=%d body=%s", page.StatusCode, html)
+	}
+	for _, file := range share.Files {
+		displayName := strings.ReplaceAll(file.Name, "&", "&amp;")
+		if !strings.Contains(html, displayName) || !strings.Contains(html, file.MIMEType) || !strings.Contains(html, "bytes") || !strings.Contains(html, fileURL("/share/"+share.Token, file.ID, false)) {
+			t.Fatalf("share page omitted file metadata or links for %#v: %s", file, html)
+		}
+	}
+	if !strings.Contains(html, "photo.png") || !strings.Contains(html, "<img loading=\"lazy\"") || !strings.Contains(html, "decoding=\"async\"") {
+		t.Fatal("image preview was not rendered with lazy loading")
+	}
+	if !strings.Contains(html, "clip.mp4") || !strings.Contains(html, "<video controls preload=\"metadata\" playsinline") {
+		t.Fatal("video preview was not rendered with metadata preload and controls")
+	}
+	if !strings.Contains(html, "manual.pdf") || !strings.Contains(html, "danger.html") || !strings.Contains(html, "下载") || !strings.Contains(html, "打开") {
+		t.Fatal("open/download fallbacks are missing")
+	}
+	if !strings.Contains(html, "amp&amp;name.txt") || strings.Contains(html, root) {
+		t.Fatal("filename escaping or source path protection failed")
+	}
+	if !strings.Contains(html, "navigator.share") || !strings.Contains(html, "navigator.canShare") || !strings.Contains(html, "window.isSecureContext") {
+		t.Fatal("progressive system sharing is missing")
+	}
+	if strings.Contains(html, "arrayBuffer()") || strings.Contains(html, "fetch(") {
+		t.Fatal("share page attempts to load complete files into JavaScript")
+	}
+}
+
+func TestDownloadAttachmentAndSafeInlineRangeBehavior(t *testing.T) {
+	cfg := testConfig(t)
+	root := t.TempDir()
+	imagePath := filepath.Join(root, "photo.png")
+	unsafePath := filepath.Join(root, "unsafe.html")
+	if err := os.WriteFile(imagePath, []byte("0123456789"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unsafePath, []byte("<script>unsafe()</script>"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := store.CreateShare([]string{imagePath, unsafePath}, "download-behavior", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	imageID := share.Files[0].ID
+	unsafeID := share.Files[1].ID
+
+	ordinary, err := http.Get(server.URL + "/share/" + share.Token + "/files/" + imageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinaryBody := readBytes(ordinary)
+	if ordinary.StatusCode != http.StatusOK || string(ordinaryBody) != "0123456789" || !strings.HasPrefix(ordinary.Header.Get("Content-Disposition"), "attachment;") || ordinary.Header.Get("X-Content-Type-Options") != "nosniff" || ordinary.Header.Get("Content-Length") != "10" {
+		t.Fatalf("ordinary download headers/body are incorrect: status=%d headers=%v body=%q", ordinary.StatusCode, ordinary.Header, ordinaryBody)
+	}
+
+	headRequest, err := http.NewRequest(http.MethodHead, server.URL+"/share/"+share.Token+"/files/"+imageID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headResponse, err := http.DefaultClient.Do(headRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headResponse.StatusCode != http.StatusOK || headResponse.Header.Get("Content-Length") != "10" || headResponse.Header.Get("Content-Disposition") == "" {
+		t.Fatalf("HEAD download response is incorrect: status=%d headers=%v", headResponse.StatusCode, headResponse.Header)
+	}
+	_ = headResponse.Body.Close()
+
+	inlineRequest, err := http.NewRequest(http.MethodGet, server.URL+"/share/"+share.Token+"/files/"+imageID+"?disposition=inline", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlineRequest.Header.Set("Range", "bytes=2-5")
+	inlineResponse, err := http.DefaultClient.Do(inlineRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlineBody := readBytes(inlineResponse)
+	if inlineResponse.StatusCode != http.StatusPartialContent || string(inlineBody) != "2345" || !strings.HasPrefix(inlineResponse.Header.Get("Content-Disposition"), "inline;") || inlineResponse.Header.Get("Content-Range") != "bytes 2-5/10" || inlineResponse.Header.Get("Content-Length") != "4" || inlineResponse.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("inline range response is incorrect: status=%d headers=%v body=%q", inlineResponse.StatusCode, inlineResponse.Header, inlineBody)
+	}
+
+	inlineHeadRequest, err := http.NewRequest(http.MethodHead, server.URL+"/share/"+share.Token+"/files/"+imageID+"?disposition=inline", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlineHead, err := http.DefaultClient.Do(inlineHeadRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inlineHead.StatusCode != http.StatusOK || !strings.HasPrefix(inlineHead.Header.Get("Content-Disposition"), "inline;") || inlineHead.Header.Get("Content-Length") != "10" {
+		t.Fatalf("inline HEAD response is incorrect: status=%d headers=%v", inlineHead.StatusCode, inlineHead.Header)
+	}
+	_ = inlineHead.Body.Close()
+
+	unsafeInline, err := http.Get(server.URL + "/share/" + share.Token + "/files/" + unsafeID + "?disposition=inline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unsafeInline.StatusCode != http.StatusBadRequest {
+		t.Fatalf("unsafe HTML inline preview was not refused: status=%d body=%s", unsafeInline.StatusCode, readBody(unsafeInline))
+	}
+	unsafeDownload, err := http.Get(server.URL + "/share/" + share.Token + "/files/" + unsafeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unsafeDownload.StatusCode != http.StatusOK || !strings.HasPrefix(unsafeDownload.Header.Get("Content-Disposition"), "attachment;") || unsafeDownload.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("unsafe file fallback is not attachment: status=%d headers=%v", unsafeDownload.StatusCode, unsafeDownload.Header)
+	}
+	_ = unsafeDownload.Body.Close()
+}
+
 func TestPublicURLsUseCanonicalBaseAndNeverEchoForgedHost(t *testing.T) {
 	cfg := testConfig(t)
 	source := filepath.Join(t.TempDir(), "share.txt")
