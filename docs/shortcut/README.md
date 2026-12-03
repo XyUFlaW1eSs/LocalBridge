@@ -11,7 +11,7 @@ Create a Shortcut with these actions:
 
 1. **Get Clipboard**.
 2. **Get Contents of URL**.
-3. URL: `http://WINDOWS_IP:8899/api/v1/clipboard`.
+3. URL: `http://WINDOWS_IP:38899/api/v1/clipboard`.
 4. Method: `POST`.
 5. Request body: `JSON`.
 6. JSON fields:
@@ -38,12 +38,12 @@ the returned `accepted` value if desired. The complete request fields are:
 | `hash` | No | Optional lowercase SHA-256; the server computes it when omitted. |
 
 \* A non-empty `text` alias can be used instead of `content`. See
-[Clipboard Module and API](../docs/clipboard.md) for response fields, limits and errors.
+[Detailed Design & API](../DESIGN.md) in the source repository for response fields, limits and errors.
 
 ## Pull Clipboard
 
 1. **Get Contents of URL**.
-2. URL: `http://WINDOWS_IP:8899/api/v1/clipboard/latest`.
+2. URL: `http://WINDOWS_IP:38899/api/v1/clipboard/latest`.
 3. Method: `GET`.
 4. Read the JSON `content` field.
 5. **Copy to Clipboard**.
@@ -54,5 +54,5 @@ within iOS's normal Shortcut execution model.
 
 ## Connection check
 
-Open `http://WINDOWS_IP:8899/api/v1/system/health` from a browser on the same LAN. The
+Open `http://WINDOWS_IP:38899/api/v1/system/health` from a browser on the same LAN. The
 response should contain `"status":"ok"`.

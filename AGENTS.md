@@ -1,554 +1,75 @@
-# LocalBridge / Su~ Agent Instructions
+# LocalBridge / Su~ 协作与工程规范
 
-## 1. Purpose
+## 1. 事实来源原则
 
-This repository is an existing project that has already been partially developed by AI.
+任何文档都可能滞后于代码。判断项目真实状态时，事实优先级始终为：
+1. 当前源码（`cmd/`、`internal/`、`configs/`、`scripts/`）
+2. Git 状态与提交历史
+3. 实际构建结果与运行时行为
+4. 自动化测试与真实验证输出
 
-The repository may contain outdated plans, duplicated documentation, incomplete implementations, or documentation that no longer matches the code.
-
-Do not assume that a feature is complete because an old document says it is complete.
-
-The source of truth is always:
-
-1. current source code;
-2. Git state and history;
-3. build results;
-4. runtime behavior;
-5. automated tests;
-6. actual verification.
-
-`docs/PROJECT_REQUIREMENTS.md` defines the final product requirements.
-
-`docs/DEVELOPMENT_STATUS.md` records the current verified development state after the initial repository audit.
+核心设计与契约参考：
+- 项目架构：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 详细设计与 API 契约：[docs/DESIGN.md](docs/DESIGN.md)
 
 ---
 
-# 2. Agent Organization
+## 2. Agent 组织与执行模式
 
-The root agent acts as:
+### 角色分工
+- **主 Agent（技术负责人 / 架构师 / 项目所有者）**：负责理解仓库、拆解具体任务、委派实现、评审改动、核对测试与构建结果，并把控项目一致性。
+- **唯一实现型子代理**：`.codex/agents/programmer.toml` 定义的 **`程序开发工程师`**，负责编码、缺陷修复、测试编写、构建与实现级验证。
+- **严禁新增其他子代理角色**（如独立的 tester、reviewer、architect、UI、docs 或 research 子代理），也不要并行运行多个开发子代理；如存在遗留活跃子代理，应先清理再继续。
 
-**Technical Lead / Software Architect / Project Owner**
+### 顺序执行闭环
+每次只委派 **1 个明确且聚焦的任务**，遵循：`分析现状 -> 下发单任务 -> 实现与测试 -> 主 Agent 评审与核验 -> 接受并进入下一任务`。
 
-The root agent is responsible for:
-
-* understanding the repository;
-* determining the actual development state;
-* planning implementation order;
-* defining development tasks;
-* delegating implementation;
-* reviewing code changes;
-* checking test results;
-* deciding whether a task is accepted;
-* maintaining overall project consistency.
-
-There may be only ONE active subagent in this workspace.
-
-The only permitted custom subagent is defined by:
-
-`.codex/agents/programmer.toml`
-
-The subagent must be named:
-
-**程序开发工程师**
-
-The root agent must use this configured custom agent for implementation work.
-
-Do not spawn a generic implementation agent as a substitute when the configured
-程序开发工程师 agent is available.
-
-Do not override the configured model or reasoning effort for 程序开发工程师
-unless the user explicitly requests a change.
-
-Its role is:
-
-**Senior Go / Windows / Web Software Development Engineer**
-
-The 程序开发工程师 is responsible for:
-
-* implementing code;
-* modifying existing code;
-* fixing defects;
-* adding meaningful tests;
-* running relevant tests;
-* running builds;
-* performing implementation-level verification.
-
-Do not create any other subagent such as:
-
-* tester;
-* reviewer;
-* architect;
-* UI engineer;
-* documentation engineer;
-* research agent;
-* security agent.
-
-Do not run multiple development subagents in parallel.
-
-If obsolete active subagents from previous work exist and the environment provides controls to close or terminate them, close them before continuing.
-
-Reuse the same 程序开发工程师 throughout the development session whenever possible.
-
-The root agent remains responsible for final review and integration.
+每个委派任务必须显式包含：
+1. **Goal**：要达成的具体目标
+2. **Scope**：允许修改的模块或文件范围
+3. **Non-goals**：明确排除的内容
+4. **Acceptance Criteria**：可观察的完成标准
+5. **Verification**：验收所需的测试、构建或运行检查命令
 
 ---
 
-# 3. Execution Model
+## 3. 核心工程与安全约束
 
-Work sequentially.
+### 保留既有能力与架构边界
+- 现有**文本剪贴板功能**与既有稳定 HTTP API 是产品基础能力，演进文件传输或桌面集成时不得使其回归或破坏兼容；确需变更接口时须在同一次改动中同步更新所有调用方、测试与文档。
+- 延续当前基于标准库 `net/http`、模块化 `module.Module`、非阻塞 `EventBus`、内嵌 Web GUI + WebView2 的架构，不因风格偏好推翻现有技术栈。
+- 核心业务状态不得在 GUI、HTTP Handler、传输存储与 Windows 原生集成之间各自演化产生分叉。
 
-Use this loop:
-
-1. analyze current state;
-2. define ONE concrete task;
-3. delegate the task to 程序开发工程师;
-4. implement;
-5. run relevant tests;
-6. root agent reviews the changes;
-7. fix issues if necessary;
-8. accept the task;
-9. update development state when appropriate;
-10. move to the next task.
-
-Do not delegate several unrelated implementation tasks simultaneously.
-
-Do not use vague tasks such as:
-
-* "continue improving the project";
-* "finish the remaining work";
-* "optimize the code";
-* "complete file transfer".
-
-Every delegated task must contain:
-
-### Goal
-
-What must be achieved.
-
-### Scope
-
-Which subsystem or modules may be changed.
-
-### Non-goals
-
-What is intentionally excluded from this task.
-
-### Acceptance Criteria
-
-Observable conditions required for completion.
-
-### Verification
-
-Tests, build commands, runtime checks, or other evidence required before acceptance.
+### 代码质量与平台要求
+- 保持 Go 代码符合 `gofmt` 与 `go vet`；包职责单一、HTTP Handler 保持薄层、错误使用操作上下文包装、长生命周期操作透传 `context.Context`、公开契约优先使用显式结构体。
+- 大文件上传/下载与哈希校验必须流式处理，禁止将完整大文件不必要地载入内存。
+- 显式处理并向上传递有意义的错误，禁止静默吞掉关键错误。
+- **Windows 路径兼容**：所有文件与命令处理必须兼容空格、Unicode 及中文字符，禁止硬编码本机绝对路径。
+- **安全红线**：
+  - 永不信任客户端传入的文件路径或文件名，严格防范路径穿越与符号链接越权；
+  - 严禁在日志、支持包或公开接口中输出凭据、Token、配对码、剪贴板正文或源文件路径；
+  - 复用既有构建与发布脚本（`scripts/`），构建或校验失败必须返回非零退出码。
 
 ---
 
-# 4. Mandatory Development Order
+## 4. 测试规划原则
 
-The project must be handled in this order:
-
-## Phase 1 — Repository Audit
-
-Before changing application code:
-
-* inspect Git status;
-* inspect relevant Git history;
-* inspect repository structure;
-* inspect Go modules and entry points;
-* inspect existing HTTP server;
-* inspect clipboard functionality;
-* inspect GUI implementation;
-* inspect upload/download implementation;
-* inspect QR implementation;
-* inspect configuration;
-* inspect Windows integration;
-* inspect persistence;
-* inspect tests;
-* inspect Build/Run/Release scripts;
-* inspect existing documentation.
-
-Existing documentation is reference material only.
-
-When practical, build the existing project and perform a minimal smoke test before deciding its implementation status.
-
-## Phase 2 — Complete Core Product Functionality
-
-Finish the required application functionality defined in:
-
-`docs/PROJECT_REQUIREMENTS.md`
-
-Prioritize functional dependencies over visual polish.
-
-## Phase 3 — Complete Windows Integration
-
-After the core transfer workflow is reliable, complete Windows-specific integration required by the product specification.
-
-## Phase 4 — Stabilization and Tests
-
-Fix defects and add meaningful automated tests for core behavior.
-
-## Phase 5 — Build / Run / Release
-
-Verify and normalize the official Build, Run, Test, and Release workflows.
-
-Do not create another script if an existing script can be repaired or consolidated.
-
-## Phase 6 — Repository and Documentation Cleanup
-
-Only after the application functionality and release workflow are verified:
-
-* remove obsolete files;
-* remove duplicate scripts;
-* remove obsolete AI planning documents;
-* merge useful documentation;
-* update final architecture/API/development documentation.
-
-Do not start repository documentation cleanup while major product functionality is still incomplete.
+- 在设计新功能或改造测试体系时，AI 应**先规划需要覆盖的测试类别**（例如：**单元测试、集成测试、功能测试、安全测试、性能/大文件测试**），待方向明确后再在测试分支或专项规划中对各类测试进行细化落地。
+- 开发与修复过程必须执行与改动比例相符的自动化测试，禁止以“能编译”代替任务完成。
+- 重点持续关注：HTTP `Range` 与非法范围处理、分片偏移与断点续传恢复、分享能力 Token 与删除失效、路径穿越与文件名清洗、设置/凭据原子持久化与回滚、大文件流式传输，以及 Windows 集成的隔离测试与桌面冒烟验证。
 
 ---
 
-# 5. Initial Repository Audit
-
-During the first run, do not immediately modify application code.
-
-First determine the real implementation status.
-
-Create a verified implementation matrix covering at minimum:
-
-* clipboard text functionality;
-* desktop GUI;
-* share sessions;
-* file selection;
-* drag and drop;
-* QR sharing;
-* mobile share page;
-* file download;
-* HTTP range download;
-* upload page;
-* upload sessions;
-* resumable upload;
-* receive records;
-* automatic receive behavior;
-* system tray;
-* startup integration;
-* Explorer context menu;
-* notifications;
-* settings persistence;
-* security validation;
-* automated tests;
-* Build;
-* Run;
-* Release.
-
-Each item should be classified as:
-
-* Completed;
-* Partially completed;
-* Not implemented;
-* Broken / requires correction.
-
-A feature is not "Completed" unless the implementation and available verification support that conclusion.
-
----
-
-# 6. Development Status File
-
-After the initial audit, create:
-
-`docs/DEVELOPMENT_STATUS.md`
-
-Do not create it before the audit.
-
-This is the ONLY temporary development-progress document allowed.
-
-It must contain:
-
-# Development Status
-
-## Current Phase
-
-Current project phase.
-
-## Verified Completed
-
-Only features verified from actual code/tests/runtime evidence.
-
-## In Progress
-
-At most the current main implementation area.
-
-## Remaining Work
-
-Outstanding product requirements grouped by dependency/order.
-
-## Known Issues
-
-Confirmed issues only.
-
-## Verification State
-
-Latest meaningful:
-
-* tests;
-* build;
-* runtime smoke test;
-* release verification.
-
-## Current Task
-
-The task currently assigned to 程序开发工程师.
-
-## Next Task
-
-The next expected task, if known.
-
-Update this file at meaningful checkpoints.
-
-Do NOT create:
-
-* STATUS_V2.md;
-* STATUS_FINAL.md;
-* TODO_NEW.md;
-* PHASE_1.md;
-* PHASE_2.md;
-* PROGRESS.md;
-* PLAN_NEW.md;
-* FINAL_PLAN.md;
-* or equivalent progress documents.
-
-Do not duplicate detailed product requirements inside DEVELOPMENT_STATUS.md.
-
-At final project cleanup, delete DEVELOPMENT_STATUS.md if it no longer has long-term value.
-
----
-
-# 7. Product Requirements
-
-Read:
-
-`docs/PROJECT_REQUIREMENTS.md`
-
-before determining the implementation backlog.
-
-Do not blindly implement every requirement from scratch.
-
-For each requirement:
-
-* reuse a correct existing implementation;
-* complete a partial implementation;
-* repair an incorrect implementation;
-* implement it only if it is actually missing.
-
-Existing architecture should evolve rather than be replaced without reason.
-
-Do not change the GUI framework, transport design, persistence model, or major architecture solely because another approach appears cleaner.
-
-A significant refactor is justified only when the current design blocks correctness, maintainability, or required functionality.
-
----
-
-# 8. Preserve Existing Functionality
-
-The existing text clipboard functionality is part of the product.
-
-Do not remove or regress it while implementing file transfer.
-
-Existing working HTTP APIs must not be broken without a justified migration.
-
-If an API must change, update all affected clients and tests in the same task.
-
----
-
-# 9. Engineering Rules
-
-Prefer simple, maintainable implementations.
-
-Avoid speculative abstractions.
-
-Avoid giant files that combine unrelated responsibilities.
-
-Core application state should not independently diverge between:
-
-* GUI;
-* HTTP handlers;
-* transfer logic;
-* Windows integration.
-
-Use clear ownership for shared application state.
-
-Large files must be streamed where appropriate.
-
-Do not load entire large transfer files into memory unless technically necessary.
-
-Handle failures explicitly.
-
-Do not silently swallow meaningful errors.
-
-Do not hard-code developer-machine paths.
-
-Keep Windows path handling compatible with:
-
-* spaces;
-* Unicode;
-* Chinese characters.
-
-Security-sensitive filesystem operations must validate input.
-
-Never trust a client-provided path.
-
----
-
-# 10. Testing and Verification
-
-Verification must be proportional to the change.
-
-For core transfer behavior, prefer meaningful automated tests.
-
-Important areas include:
-
-* HTTP Range handling;
-* invalid ranges;
-* upload offsets;
-* interrupted upload recovery;
-* share token access;
-* share deletion;
-* path traversal;
-* filename sanitization;
-* multi-file sessions;
-* configuration persistence;
-* large-file streaming.
-
-For Windows features that cannot be fully automated:
-
-* isolate platform-specific logic where reasonable;
-* test non-platform logic;
-* perform an explicit Windows smoke test.
-
-Do not repeatedly rerun the entire test suite without a reason.
-
-Run focused tests during implementation and broader checks at appropriate integration checkpoints.
-
-A task is not complete merely because the code compiles.
-
----
-
-# 11. Build / Run / Release
-
-After core functionality is substantially complete, inspect the existing scripts before adding new ones.
-
-The repository should end with clear official commands/workflows for:
-
-* Build;
-* Run;
-* Test;
-* Release.
-
-Build failures must return a non-zero exit code.
-
-Run must start the required application components correctly.
-
-Release must work from a clean workspace without depending on:
-
-* IDE state;
-* absolute developer paths;
-* uncommitted local files;
-* temporary files.
-
-Release output must contain only required distributable files.
-
----
-
-# 12. Documentation Rules
-
-Do not generate documentation as a substitute for implementation.
-
-During development, do not create new planning documents unless explicitly requested by the user.
-
-At final cleanup, inspect documentation by CONTENT, not filename.
-
-Classify existing documents as:
-
-* Keep;
-* Merge;
-* Delete.
-
-Delete documents that are:
-
-* obsolete;
-* duplicated;
-* contradicted by current code;
-* pure historical AI planning;
-* no longer useful to maintainers.
-
-Do not solve documentation clutter by moving all obsolete files into `docs/archive`.
-
-Useful information from old files should be merged into the final maintained documentation before deletion.
-
-The desired final documentation set should remain small and may include:
-
-* `README.md`;
-* `docs/ARCHITECTURE.md`;
-* `docs/MODULES.md`;
-* `docs/API.md`;
-* `docs/DEVELOPMENT.md` when needed.
-
-Do not create empty documents merely to match this list.
-
-Documentation must describe the final code, not previous intentions.
-
----
-
-# 13. Progress Reporting
-
-After a meaningful implementation task, report briefly:
-
-### Current Phase
-
-### Completed
-
-### 程序开发工程师 Changes
-
-### Verification
-
-### Problems Found
-
-### Next Task
-
-Keep reports concise.
-
-Do not convert every progress report into a repository file.
-
----
-
-# 14. Stop Conditions
-
-Do not stop merely because a plan has been produced.
-
-After the initial audit and task ordering are sufficiently clear, begin implementation.
-
-Continue moving through concrete development tasks unless:
-
-* user input is genuinely required;
-* external credentials or unavailable hardware block progress;
-* a destructive decision requires explicit approval;
-* a technical blocker cannot be resolved from the repository.
-
-Prefer completing useful work over repeatedly rewriting the plan.
-
----
-
-# 15. Final Completion Criteria
-
-The project is complete only when:
-
-1. required product functionality in `docs/PROJECT_REQUIREMENTS.md` is implemented;
-2. existing clipboard functionality remains operational;
-3. meaningful tests pass;
-4. Build succeeds;
-5. Run workflow is verified;
-6. Release workflow is verified;
-7. the release output is clean;
-8. obsolete repository files are cleaned up;
-9. maintained documentation matches the final implementation.
-
-The end goal is a working product, not a larger collection of AI-generated plans.
+## 5. 文档治理约定
+
+本项目定位为轻量级开源应用，仓库仅维护以下核心 Markdown 文档（除 `README.md` 与 `AGENTS.md` 外均集中于 `docs/`）：
+- `README.md` / `docs/README.zh-CN.md`：中英双语项目说明与快速开始
+- `AGENTS.md`：本工程协作规范
+- `docs/ARCHITECTURE.md`：项目架构、包边界、安全模型与核心架构决策
+- `docs/DESIGN.md`：详细设计、HTTP API / CLI 契约、配置与构建运维
+- `docs/CHANGELOG.md`：精简版本变更记录
+- `docs/shortcut/README.md` / `docs/shortcut/README.zh-CN.md`：随发行包附带的 iPhone 快捷指令说明
+
+**规则**：
+- 禁止在仓库中创建 `TODO`、`PLAN`、`PROGRESS`、`STATUS`、`PHASE_*` 等临时过程文档。
+- 功能、接口或架构发生实质变更时，同步更新 `docs/ARCHITECTURE.md` 或 `docs/DESIGN.md`，保持文档与当前源码一致。

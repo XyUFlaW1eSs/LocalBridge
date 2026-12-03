@@ -10,7 +10,7 @@
 
 1. **获取剪贴板**（Get Clipboard）。
 2. **获取 URL 内容**（Get Contents of URL）。
-3. URL：`http://WINDOWS_IP:8899/api/v1/clipboard`。
+3. URL：`http://WINDOWS_IP:38899/api/v1/clipboard`。
 4. Method：`POST`。
 5. 请求体类型：`JSON`。
 6. JSON 字段：
@@ -35,13 +35,13 @@
 | `id` | 否 | 可选的客户端项目 ID。 |
 | `hash` | 否 | 可选的小写 SHA-256；缺失时由服务端计算。 |
 
-\* 也可以使用非空的 `text` 别名代替 `content`。响应字段、大小限制和错误码请查看
-[剪贴板模块与 API](../docs/clipboard.zh-CN.md)。
+\* 也可以使用非空的 `text` 别名代替 `content`。响应字段、大小限制和错误码请查看仓库中的
+[详细设计与 API](../DESIGN.md)。
 
 ## Pull Clipboard（拉取剪贴板）
 
 1. **获取 URL 内容**。
-2. URL：`http://WINDOWS_IP:8899/api/v1/clipboard/latest`。
+2. URL：`http://WINDOWS_IP:38899/api/v1/clipboard/latest`。
 3. Method：`GET`。
 4. 读取 JSON 的 `content` 字段。
 5. **拷贝到剪贴板**（Copy to Clipboard）。
@@ -51,4 +51,4 @@
 
 ## 连接检查
 
-在同一局域网的浏览器中打开 `http://WINDOWS_IP:8899/api/v1/system/health`，响应应包含 `"status":"ok"`。
+在同一局域网的浏览器中打开 `http://WINDOWS_IP:38899/api/v1/system/health`，响应应包含 `"status":"ok"`。

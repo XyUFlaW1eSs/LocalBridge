@@ -1,0 +1,112 @@
+# LocalBridge 项目架构
+
+## 1. 定位与设计目标
+
+LocalBridge（Su~）是一个面向可信私有局域网的轻量级、本地优先（Local-First）跨设备协作与传输应用，以 Windows 为首选桌面端，协同 iPhone/iPad 及其他局域网设备完成文本剪贴板同步与文件传输，不依赖云账号、公网中继或第三方二维码服务。
+
+核心设计原则：
+- **本地优先与零云依赖**：所有路由、静态资源、二维码生成与状态持久化均在本地完成，不引入公网服务或遥测。
+- **稳定核心与模块化功能**：核心层负责进程生命周期、配置、日志、HTTP(S) 传输、凭据保护与事件总线；业务能力作为实现 `module.Module` 接口的独立模块接入，通过 `EventBus` 解耦。
+- **最小依赖与标准库优先**：HTTP 服务基于 Go 标准库 `net/http` 与方法路由 `ServeMux`；外部依赖仅保留纯 Go 离线二维码（`go-qrcode`）、纯 Go WebView2 宿主（`go-webview2`）与 `golang.org/x/sys`。
+- **平台隔离与可测试性**：Win32 剪贴板、DPAPI 凭据保护、注册表集成、托盘与 WebView2 宿主均通过构建标签（`*_windows.go` / `*_other.go`）与接口隔离，确保非 Windows 环境仍可编译与测试核心逻辑。
+
+---
+
+## 2. 运行时拓扑与分层
+
+```text
+                       可信私有局域网 (HTTP / HTTPS)
+┌──────────────────────┐        API / 能力页面        ┌──────────────────────────────────┐
+│ iPhone / 移动浏览器   │ ◄──────────────────────────► │ LocalBridge (Windows)            │
+│ - 快捷指令 Push/Pull  │                              │ - HTTP(S) Server (/api/v1, /app) │
+│ - /share/{token}     │                              │ - EventBus + 模块管理器          │
+│ - /receive/{token}   │                              │ - clipboard / files / device /   │
+└──────────────────────┘                              │   settings / sync 模块           │
+                                                      └───────────┬────────────┬─────────┘
+                                                                  │            │
+                                                    Win32 适配器  │            │ WebView2 /
+                                                                  ▼            ▼ 托盘 / HKCU
+                                                      ┌─────────────────┐  ┌─────────────┐
+                                                      │ Windows 剪贴板  │  │ 本地桌面GUI │
+                                                      └─────────────────┘  └─────────────┘
+```
+
+### 交互模式说明
+- **iPhone 快捷指令（剪贴板）**：受限于 iOS 后台执行机制，iPhone 不运行常驻服务端；通过用户主动触发的 Push（`POST /api/v1/clipboard`）和 Pull（`GET /api/v1/clipboard/latest`）快捷指令与 Windows 交互。
+- **移动端 Web（文件传输）**：Windows 端生成带随机 256-bit Token 的公开能力 URL（`/share/{token}` 与 `/receive/{token}`）和离线 PNG 二维码；手机扫码即可在浏览器完成预览、Range 下载与分片断点续传。
+- **桌面 GUI 与系统宿主**：内嵌静态资源挂载于 `/app/`，在 Windows 上优先通过纯 Go WebView2 原生窗口承载，并联动系统托盘、HKCU 开机自启与 Explorer 右键菜单；WebView2 不可用时自动记录日志并回退系统浏览器。
+
+### 运行时生命周期
+
+```text
+加载配置 -> 校验与内存迁移(v0->v1) -> 解析凭据引用(DPAPI) -> 可选加载 TLS 证书
+  -> 创建 Logger / EventBus / ModuleManager -> 注册模块与路由
+  -> 启动各模块后台监听（剪贴板轮询 / 发现 / 对端健康检查 / 原生托盘与宿主）
+  -> 启动 HTTP(S) Server
+  -> 等待 SIGINT / SIGTERM 或托盘退出指令
+  -> 停止原生宿主与 HTTP Server -> 按逆序停止已注册模块
+```
+
+---
+
+## 3. 代码目录与包边界
+
+| 路径 | 职责边界 |
+| --- | --- |
+| `cmd/localbridge` | CLI 参数解析、退出码控制、凭据子命令/支持包/单实例 `-share` 入口与信号生命周期 |
+| `internal/app` | 依赖组合根（Composition Root），负责实例化存储、模块、事件订阅及有序关闭 |
+| `internal/config` | 严格版本化 YAML/JSON 配置加载、v0→v1 内存迁移、校验与脱敏诊断结构输出 |
+| `internal/credentials` | 平台凭据保护接口；Windows 使用当前用户 DPAPI + purpose entropy 与 `0600` 原子替换 |
+| `internal/server` | 标准库 HTTP(S) 服务、TLS 1.2+ 加载、`X-Request-ID`、认证边界与浏览器安全头/Origin/CSP 中间件 |
+| `internal/module` | 稳定的模块接口定义与统一生命周期管理器 |
+| `internal/eventbus` | 进程内类型化发布/订阅总线（非阻塞投递，慢订阅者不阻塞主流程） |
+| `internal/network` | 确定性局域网地址发现（过滤回环及低优先级虚拟/VPN 网卡）与公开基准 URL 构造 |
+| `internal/diagnostics` | 生成不覆盖已有文件的脱敏支持包 ZIP，仅含脱敏配置、运行时信息与状态文件元数据 |
+| `internal/syncstore` | 版本化 `Envelope` 与持久化同步 `Job` 状态存储 |
+| `internal/transport` | 有边界的 HTTP(S) JSON 对端传输客户端（支持叶证书 SHA-256 固定、禁止重定向） |
+| `internal/modules/clipboard` | 文本剪贴板接口、SHA-256 去重、回环抑制与 Win32 剪贴板序列号监听 |
+| `internal/modules/files` | 分享/接收会话持久化、能力 URL、路径安全检查、HTTP Range 下载、分片上传恢复与离线 QR PNG |
+| `internal/modules/settings` | 非敏感 GUI/原生设置的原子 JSON 持久化、损坏备份恢复与事务性变更监听通知 |
+| `internal/modules/device` | 设备身份、显式配对、版本化对端注册表（v4 DPAPI 密文）、Token 轮换与可选 UDP 发现 |
+| `internal/modules/sync` | 同步任务只读查询接口（包装出站剪贴板投递） |
+| `internal/native` | Windows HKCU 开机自启/右键菜单同步、命名对象单实例交接、托盘循环、WebView2 宿主与完成通知 |
+| `internal/web` | 内嵌 vanilla HTML/CSS/JS 前端资源（无外部 CDN 依赖） |
+| `internal/modules/{file,image,notification}` | 预留扩展占位目录 |
+
+---
+
+## 4. 关键架构决策摘要
+
+以下长期有效决策浓缩自项目演进过程中的架构决策记录（ADR）：
+
+1. **标准库 HTTP 与版本化前缀（原 ADR 0002）**：统一使用 `net/http` 与 `/api/v1/...` 路由前缀，避免框架耦合；不兼容变更才引入 `/api/v2`。
+2. **模块与进程内 EventBus 解耦（原 ADR 0001 / 0003）**：功能模块不直接互相引用，通过 `EventBus` 传递轻量元数据事件（如 `clipboard.changed`、`file.sent`、`file.received`、`file.receive_requested`）；事件队列有界非阻塞，不承担持久化保证。
+3. **请求追踪与双层认证边界（原 ADR 0004 / 0009）**：全链路透传受长度限制的 `X-Request-ID`；区分**管理 Token**与**已配对对端（Peer）Token**（256-bit 随机生成，支持有界重叠期轮换与撤销）；`GET /api/v1/system/health` 免认证用于本机探测。
+4. **发现不等于信任（原 ADR 0005 / 0006）**：可选 UDP 广播发现仅提供未认证的可达性提示，绝不自动信任或授权 API 访问；只有携带本地配对码的显式配对才能写入对端注册表。
+5. **出站同步为尽力而为与信封抽象（原 ADR 0007 / 0008）**：`Envelope` 与 `syncstore` 统一描述跨设备传输任务，但当前出站转发仍属尽力而为，未实现离线自动重放与冲突合并。
+6. **版本化配置与脱敏诊断（原 ADR 0010）**：配置根 Schema 为 `version: 1`，仅在内存中兼容迁移 v0，拒绝未知字段与未来版本；诊断 API 与支持包严禁暴露密钥、本地绝对路径与载荷正文。
+7. **可选 TLS 1.2+ 与精确证书固定（原 ADR 0011）**：启用 `tls_enabled: true` 时强制仅以 HTTPS 启动，绝不静默降级 HTTP；HTTPS 对端通过叶证书 DER 小写 SHA-256 指纹固定校验，并拒绝任何重定向。
+8. **Windows DPAPI 凭据保护与防降级迁移（原 ADR 0012）**：在 Windows `auto`/`required` 模式下，凭据存储（`credentials.json`）与设备注册表 v4 仅持久化当前用户 DPAPI + purpose entropy 密文；从明文注册表升级失败时保持原文件不变，已受保护的 v4 注册表禁止降级为 `disabled`。
+
+---
+
+## 5. 安全模型与信任边界
+
+LocalBridge 的运行前提是**可信私有局域网**与**可信本机操作系统账号**，不支持路由器端口映射、公网暴露或公共不可信 Wi-Fi 环境。
+
+### 信任边界表
+
+| 边界 | 信任级别 | 核心控制措施 |
+| --- | --- | --- |
+| 回环 GUI 与原生宿主 | 本地管理 | 仅允许本机回环或同源请求，严格校验 `Origin` 与 `Sec-Fetch-Site` |
+| 已认证管理客户端 | 最高远程权限 | 校验管理 Bearer Token（常量时间比较），Peer Token 调用管理接口返回 `403` |
+| 已配对对端（Peer） | 内容传输权限 | 每设备独立 256-bit Token，支持过期与撤销；HTTPS 场景强制叶证书指纹固定 |
+| 公开能力 URL（`/share/` `/receive/`） | 单次会话能力 | 256-bit 随机 Token、TTL 过期控制、路径隔离、Range/Size 校验与独立 nonce CSP |
+| UDP 局域网发现 | 不可信提示 | 不含任何凭据、有包大小边界、不自动加入信任列表 |
+| 本地持久化状态 | 敏感本地状态 | `0600` 原子替换、版本校验、损坏备份隔离、DPAPI 用户绑定加密 |
+
+### 安全不变量
+- 凭据、配对码、能力 Token、剪贴板正文与源文件本地路径**绝不写入日志、支持包或公开接口响应**。
+- 所有客户端提交的文件名均经过清洗与校验，服务端始终在受控 `share_dir` / `receive_dir` 内生成目标路径，拒绝符号链接、路径穿越与空字节。
+- 关闭 `auto_accept` 时，移动端上传仅先提交元数据进入 `pending` 状态，Windows 用户显式批准前服务端不接收任何文件字节。
+- 浏览器访问 `/app/` 施加严格 CSP 与安全响应头（`nosniff`、`DENY`、`no-referrer`、`no-store`、`same-origin`）；能力页面使用按响应生成的随机 nonce CSP，且拒绝内联渲染 HTML/SVG 等主动内容。
