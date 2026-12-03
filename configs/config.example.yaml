@@ -2,7 +2,7 @@ version: 1
 
 server:
   host: "0.0.0.0"
-  port: 8899
+  port: 38899
   # TLS is opt-in for compatibility. When enabled, both files are required and
   # the process starts HTTPS only; it never silently falls back to HTTP.
   tls_enabled: false

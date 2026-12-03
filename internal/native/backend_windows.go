@@ -372,7 +372,7 @@ func (b *platformBackend) showMenu(hwnd uintptr) {
 func (b *platformBackend) openGUI(view string) error {
 	url := b.cfg.GUIURL
 	if url == "" {
-		url = "http://127.0.0.1:8899/app/"
+		url = "http://127.0.0.1:38899/app/"
 	}
 	if view != "" {
 		url += "#" + view

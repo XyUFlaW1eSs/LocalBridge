@@ -121,7 +121,7 @@ type LoggingConfig struct {
 func Default() Config {
 	return Config{
 		Version:   CurrentVersion,
-		Server:    ServerConfig{Host: "0.0.0.0", Port: 8899, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second},
+		Server:    ServerConfig{Host: "0.0.0.0", Port: 38899, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second},
 		Device:    DeviceConfig{ID: "windows-pc", Name: "LocalBridge Windows", RegistryPath: "data/devices.json", HealthInterval: 30 * time.Second},
 		Security:  SecurityConfig{CredentialProtection: "auto", CredentialStorePath: "data/credentials.json", PeerTokenTTL: 30 * 24 * time.Hour, TokenOverlapTTL: 10 * time.Minute},
 		Discovery: DiscoveryConfig{Port: 8898, AnnounceInterval: 10 * time.Second},

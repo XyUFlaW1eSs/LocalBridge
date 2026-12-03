@@ -117,10 +117,26 @@ func TestLoadVersionedAndLegacyJSON(t *testing.T) {
 	}
 }
 
+func TestDefaultPorts(t *testing.T) {
+	cfg := Default()
+	if cfg.Server.Port != 38899 {
+		t.Fatalf("unexpected default server port: got %d, want 38899", cfg.Server.Port)
+	}
+	if cfg.Discovery.Port != 8898 {
+		t.Fatalf("unexpected default discovery port: got %d, want 8898", cfg.Discovery.Port)
+	}
+}
+
 func TestLoadOrDefaultReportsDefaultsSource(t *testing.T) {
 	cfg, err := LoadOrDefault(filepath.Join(t.TempDir(), "missing.yaml"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.Server.Port != 38899 {
+		t.Fatalf("unexpected default server port: got %d, want 38899", cfg.Server.Port)
+	}
+	if cfg.Discovery.Port != 8898 {
+		t.Fatalf("unexpected default discovery port: got %d, want 8898", cfg.Discovery.Port)
 	}
 	diagnostics := cfg.Diagnostics()
 	if diagnostics.Source != "defaults" || diagnostics.Migrated || diagnostics.SourceSchemaVersion != CurrentVersion {

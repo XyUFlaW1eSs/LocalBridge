@@ -32,7 +32,7 @@ func TestSettingsConfiguredAndEffectiveLANAddressSemantics(t *testing.T) {
 	}
 	interfaces := []network.Interface{{Name: "Ethernet", Flags: net.FlagUp, Addrs: []net.Addr{settingsIP(t, "192.168.1.20"), settingsIP(t, "192.168.1.21")}}}
 	resolver := network.NewResolver("0.0.0.0", func() ([]network.Interface, error) { return interfaces, nil })
-	module.SetNetworkResolver(resolver, "http", 8899)
+	module.SetNetworkResolver(resolver, "http", 38899)
 	mux := http.NewServeMux()
 	module.Routes(mux)
 
@@ -90,7 +90,7 @@ func TestSettingsConfiguredAndEffectiveLANAddressSemantics(t *testing.T) {
 
 	interfaces[0].Addrs = []net.Addr{settingsIP(t, "192.168.1.20")}
 	fallback := get()
-	if fallback.LANAddress != "192.168.1.21" || fallback.ConfiguredLANAddress != "192.168.1.21" || fallback.EffectiveLANAddress != "192.168.1.20" || fallback.LANSelectionState != "fallback" || fallback.LANAddressValid || fallback.LANBaseURL != "http://192.168.1.20:8899" || fallback.LANAddressNotice == "" {
+	if fallback.LANAddress != "192.168.1.21" || fallback.ConfiguredLANAddress != "192.168.1.21" || fallback.EffectiveLANAddress != "192.168.1.20" || fallback.LANSelectionState != "fallback" || fallback.LANAddressValid || fallback.LANBaseURL != "http://192.168.1.20:38899" || fallback.LANAddressNotice == "" {
 		t.Fatalf("disappeared selection did not expose safe fallback: %#v", fallback)
 	}
 
@@ -112,7 +112,7 @@ func TestSettingsNoEligibleLANAddressIsExplicitlyRestricted(t *testing.T) {
 	resolver := network.NewResolver("0.0.0.0", func() ([]network.Interface, error) {
 		return []network.Interface{{Name: "Ethernet", Flags: net.FlagUp, Addrs: []net.Addr{settingsIP(t, "127.0.0.1"), settingsIP(t, "169.254.1.8")}}}, nil
 	})
-	module.SetNetworkResolver(resolver, "http", 8899)
+	module.SetNetworkResolver(resolver, "http", 38899)
 	mux := http.NewServeMux()
 	module.Routes(mux)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)

@@ -180,11 +180,11 @@ func TestQuoteWindowsArgRejectsNewlines(t *testing.T) {
 }
 
 func TestInstanceNameDoesNotExposeIdentity(t *testing.T) {
-	name := InstanceName("https", `127.0.0.1:8899`)
-	if name == "" || strings.Contains(name, "127.0.0.1") || strings.Contains(name, "8899") {
+	name := InstanceName("https", `127.0.0.1:38899`)
+	if name == "" || strings.Contains(name, "127.0.0.1") || strings.Contains(name, "38899") {
 		t.Fatalf("instance name exposed listener identity: %q", name)
 	}
-	if name != InstanceName("HTTPS", "127.0.0.1:8899") {
+	if name != InstanceName("HTTPS", "127.0.0.1:38899") {
 		t.Fatal("instance name is not stable across scheme casing")
 	}
 	if name == InstanceName("https", "127.0.0.1:8900") {

@@ -4,39 +4,77 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
-if (-not $Executable) {
-    $packageExecutable = Join-Path $scriptRoot "..\localbridge.exe"
-    $repositoryExecutable = Join-Path $scriptRoot "..\dist\localbridge-v0.1.0\localbridge.exe"
-    if (Test-Path -LiteralPath $packageExecutable) {
-        $Executable = $packageExecutable
-    } else {
-        $Executable = $repositoryExecutable
+Set-StrictMode -Version Latest
+
+$scriptRoot = Split-Path -Parent $PSCommandPath
+$baseRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot ".."))
+$repositoryMode = (Test-Path -LiteralPath (Join-Path $baseRoot "go.mod") -PathType Leaf) -and
+    (Test-Path -LiteralPath (Join-Path $baseRoot "scripts\build.ps1") -PathType Leaf)
+
+function Resolve-StablePath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if ([System.IO.Path]::IsPathRooted($Path)) {
+        return [System.IO.Path]::GetFullPath($Path)
     }
-}
-if (-not (Test-Path -LiteralPath $Executable)) {
-    throw "Executable not found: $Executable"
+    return [System.IO.Path]::GetFullPath((Join-Path $baseRoot $Path))
 }
 
-if (-not $Config) {
-    $packageConfig = Join-Path $scriptRoot "..\config.yaml"
-    $packageExample = Join-Path $scriptRoot "..\config.example.yaml"
-    $repositoryConfig = Join-Path $scriptRoot "..\configs\config.yaml"
-    $repositoryExample = Join-Path $scriptRoot "..\configs\config.example.yaml"
-    foreach ($candidate in @($packageConfig, $repositoryConfig, $packageExample, $repositoryExample)) {
-        if (Test-Path -LiteralPath $candidate) {
+if ([string]::IsNullOrWhiteSpace($Executable)) {
+    if ($repositoryMode) {
+        $Executable = Join-Path $baseRoot "dist\localbridge.exe"
+    } else {
+        $Executable = Join-Path $baseRoot "localbridge.exe"
+    }
+} else {
+    $Executable = Resolve-StablePath $Executable
+}
+
+if (-not (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+    $mode = if ($repositoryMode) { "repository" } else { "release package" }
+    throw "LocalBridge executable was not found for $mode mode: $Executable"
+}
+
+if ([string]::IsNullOrWhiteSpace($Config)) {
+    if ($repositoryMode) {
+        $configCandidates = @(
+            (Join-Path $baseRoot "configs\config.yaml"),
+            (Join-Path $baseRoot "configs\config.example.yaml")
+        )
+    } else {
+        $configCandidates = @(
+            (Join-Path $baseRoot "config.yaml"),
+            (Join-Path $baseRoot "config.example.yaml")
+        )
+    }
+
+    foreach ($candidate in $configCandidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             $Config = $candidate
             break
         }
     }
+} else {
+    $Config = Resolve-StablePath $Config
 }
-if (-not $Config -or -not (Test-Path -LiteralPath $Config)) {
-    $Config = Join-Path $scriptRoot "..\config.example.yaml"
-    Write-Warning "Config not found; using example configuration: $Config"
+
+if ([string]::IsNullOrWhiteSpace($Config) -or -not (Test-Path -LiteralPath $Config -PathType Leaf)) {
+    $mode = if ($repositoryMode) { "repository" } else { "release package" }
+    throw "LocalBridge configuration was not found for $mode mode. Provide -Config with an existing file."
 }
 
 Write-Host "Starting LocalBridge in the foreground. Logs are printed below. Press Ctrl+C to stop."
 Write-Host "Executable: $Executable"
 Write-Host "Config:     $Config"
-& $Executable -config $Config
-exit $LASTEXITCODE
+Write-Host "Working dir: $baseRoot"
+
+$applicationExitCode = 1
+Push-Location $baseRoot
+try {
+    & $Executable -config $Config
+    $applicationExitCode = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
+
+exit $applicationExitCode

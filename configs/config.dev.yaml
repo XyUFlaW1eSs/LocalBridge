@@ -2,7 +2,7 @@ version: 1
 
 server:
   host: "127.0.0.1"
-  port: 8899
+  port: 38899
 
 device:
   id: "local-dev"

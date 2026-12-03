@@ -52,7 +52,7 @@ func (registryTestProtector) Unprotect(purpose string, ciphertext []byte) ([]byt
 
 func TestPairListAndRevoke(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestPairListAndRevoke(t *testing.T) {
 	m.Routes(mux)
 
 	pair := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/devices/pair", strings.NewReader(`{"code":"pair-me","id":"iphone","name":"iPhone","address":"192.168.1.20","port":8899,"capabilities":["clipboard.text.push","clipboard.text.push"]}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/devices/pair", strings.NewReader(`{"code":"pair-me","id":"iphone","name":"iPhone","address":"192.168.1.20","port":38899,"capabilities":["clipboard.text.push","clipboard.text.push"]}`))
 	request.Header.Set("Content-Type", "application/json")
 	mux.ServeHTTP(pair, request)
 	if pair.Code != http.StatusOK {
@@ -82,7 +82,7 @@ func TestPairListAndRevoke(t *testing.T) {
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
-	reloaded, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reloaded, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestPairListAndRevoke(t *testing.T) {
 func TestPeerTokenRotationOverlapAndExpiry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
 	security := config.SecurityConfig{PairingCode: "pair-me", PeerTokenTTL: time.Hour, TokenOverlapTTL: 5 * time.Minute}
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, security, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, security, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestPeerTokenRotationOverlapAndExpiry(t *testing.T) {
 	if m.ValidatePeerToken(initial.Token) || !m.ValidatePeerToken(rotated.Token) {
 		t.Fatal("old token survived overlap or current token stopped early")
 	}
-	reloaded, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, security, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reloaded, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, security, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestRegistryV1MigratesMissingTokensToRepairRequired(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestRegistryV2MigratesPeersToExplicitLegacyHTTP(t *testing.T) {
 	if err := os.WriteFile(path, []byte(legacy), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+	if _, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -254,7 +254,7 @@ func TestRegistryV3MigratesToProtectedV4AndRestarts(t *testing.T) {
 	}
 	protector := registryTestProtector{}
 	newProtected := func() (*Module, error) {
-		return NewWithProtector(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), protector, true)
+		return NewWithProtector(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), protector, true)
 	}
 	m, err := newProtected()
 	if err != nil {
@@ -291,7 +291,7 @@ func TestRegistryV4DisabledUpgradesToProtectedWithBothTokenGenerations(t *testin
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true)
+	m, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestProtectedRegistryV4RejectsDisabledAndDifferentProviderWithoutRewrite(t 
 	if err := os.WriteFile(seedPath, disabled, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: seedPath}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true); err != nil {
+	if _, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: seedPath}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true); err != nil {
 		t.Fatal(err)
 	}
 	protected, err := os.ReadFile(seedPath)
@@ -335,13 +335,13 @@ func TestProtectedRegistryV4RejectsDisabledAndDifferentProviderWithoutRewrite(t 
 		{
 			name: "explicit disabled",
 			open: func(path string) (*Module, error) {
-				return New(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				return New(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			},
 		},
 		{
 			name: "different provider",
 			open: func(path string) (*Module, error) {
-				return NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{name: "other-provider"}, true)
+				return NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{name: "other-provider"}, true)
 			},
 		},
 	}
@@ -371,7 +371,7 @@ func TestRegistryV4DisabledProtectionFailurePreservesOriginal(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{failProtect: true}, true)
+	_, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{failProtect: true}, true)
 	if err == nil {
 		t.Fatal("expected v4 disabled protection upgrade to fail")
 	}
@@ -387,7 +387,7 @@ func TestRegistryV4DisabledProtectionFailurePreservesOriginal(t *testing.T) {
 func TestProtectedRegistryRotationPersistsTwoCiphertexts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.json")
 	security := config.SecurityConfig{PairingCode: "pair-me", PeerTokenTTL: time.Hour, TokenOverlapTTL: 5 * time.Minute}
-	m, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, security, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true)
+	m, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: path}, security, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestRegistryMigrationProtectionFailurePreservesOriginal(t *testing.T) {
 	if err := os.WriteFile(path, legacy, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{failProtect: true}, true)
+	_, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{failProtect: true}, true)
 	if err == nil {
 		t.Fatal("expected migration protection failure")
 	}
@@ -456,7 +456,7 @@ func TestDamagedProtectedRegistryFailsClosedWithoutRewrite(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true)
+	_, err := NewWithProtector(config.DeviceConfig{ID: "windows-pc", RegistryPath: path}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), registryTestProtector{}, true)
 	if err == nil {
 		t.Fatal("damaged protected token was accepted")
 	}
@@ -470,7 +470,7 @@ func TestDamagedProtectedRegistryFailsClosedWithoutRewrite(t *testing.T) {
 }
 
 func TestPairRejectsInvalidCode(t *testing.T) {
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +484,7 @@ func TestPairRejectsInvalidCode(t *testing.T) {
 }
 
 func TestPairingIsDisabledWithoutConfiguredCode(t *testing.T) {
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{}, config.DiscoveryConfig{}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{}, config.DiscoveryConfig{}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,19 +498,19 @@ func TestPairingIsDisabledWithoutConfiguredCode(t *testing.T) {
 }
 
 func TestParseDiscoveryAnnouncement(t *testing.T) {
-	valid, ok := parseDiscoveryAnnouncement([]byte(`{"type":"localbridge.discovery.v1","protocol_version":1,"device_id":"phone","device_name":"Phone","api_port":8899,"nonce":"abc"}`))
-	if !ok || valid.DeviceID != "phone" || valid.APIPort != 8899 {
+	valid, ok := parseDiscoveryAnnouncement([]byte(`{"type":"localbridge.discovery.v1","protocol_version":1,"device_id":"phone","device_name":"Phone","api_port":38899,"nonce":"abc"}`))
+	if !ok || valid.DeviceID != "phone" || valid.APIPort != 38899 {
 		t.Fatalf("valid announcement was rejected: %#v", valid)
 	}
 	if _, ok := parseDiscoveryAnnouncement([]byte(`{"type":"other","protocol_version":1,"device_id":"phone","nonce":"abc"}`)); ok {
 		t.Fatal("unexpectedly accepted invalid announcement type")
 	}
 	fingerprint := strings.Repeat("a", 64)
-	secure, ok := parseDiscoveryAnnouncement([]byte(fmt.Sprintf(`{"type":"localbridge.discovery.v1","protocol_version":1,"device_id":"secure-phone","api_port":8899,"scheme":"https","secure":true,"certificate_sha256":%q,"nonce":"abc"}`, fingerprint)))
+	secure, ok := parseDiscoveryAnnouncement([]byte(fmt.Sprintf(`{"type":"localbridge.discovery.v1","protocol_version":1,"device_id":"secure-phone","api_port":38899,"scheme":"https","secure":true,"certificate_sha256":%q,"nonce":"abc"}`, fingerprint)))
 	if !ok || !secure.Secure || secure.Scheme != "https" || secure.CertificateSHA256 != fingerprint {
 		t.Fatalf("secure discovery fields were not retained: %#v", secure)
 	}
-	if _, ok := parseDiscoveryAnnouncement([]byte(`{"type":"localbridge.discovery.v1","protocol_version":1,"device_id":"bad","api_port":8899,"scheme":"https","secure":true,"nonce":"abc"}`)); ok {
+	if _, ok := parseDiscoveryAnnouncement([]byte(`{"type":"localbridge.discovery.v1","protocol_version":1,"device_id":"bad","api_port":38899,"scheme":"https","secure":true,"nonce":"abc"}`)); ok {
 		t.Fatal("secure discovery without a fingerprint was accepted")
 	}
 }
@@ -535,7 +535,7 @@ func TestDiscoveryLifecycle(t *testing.T) {
 	}
 	port := probe.LocalAddr().(*net.UDPAddr).Port
 	_ = probe.Close()
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{}, config.DiscoveryConfig{Enabled: true, Port: port, AnnounceInterval: time.Hour}, 8899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{}, config.DiscoveryConfig{Enabled: true, Port: port, AnnounceInterval: time.Hour}, 38899, nil, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -575,7 +575,7 @@ func TestForwardLocalClipboardEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 8899, []string{"clipboard.text.push"}, bus, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	m, err := New(config.DeviceConfig{ID: "windows-pc", Name: "Windows", RegistryPath: filepath.Join(t.TempDir(), "devices.json")}, config.SecurityConfig{PairingCode: "pair-me"}, config.DiscoveryConfig{}, 38899, []string{"clipboard.text.push"}, bus, store, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

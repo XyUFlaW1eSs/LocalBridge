@@ -324,7 +324,7 @@ func TestPublicURLsUseCanonicalBaseAndNeverEchoForgedHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	module := NewWithStore(store, nil)
-	module.SetPublicBaseURLProvider(func() string { return "http://192.168.60.9:8899" })
+	module.SetPublicBaseURLProvider(func() string { return "http://192.168.60.9:38899" })
 	mux := http.NewServeMux()
 	module.Routes(mux)
 
@@ -340,7 +340,7 @@ func TestPublicURLsUseCanonicalBaseAndNeverEchoForgedHost(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &share); err != nil {
 		t.Fatal(err)
 	}
-	expected := "http://192.168.60.9:8899/share/" + share.Token
+	expected := "http://192.168.60.9:38899/share/" + share.Token
 	if share.URL != expected || strings.Contains(share.URL, "attacker.example") {
 		t.Fatalf("share URL used an unsafe authority: %q", share.URL)
 	}
@@ -394,11 +394,11 @@ func TestPublicURLsUseCanonicalBaseAndNeverEchoForgedHost(t *testing.T) {
 	if err := json.Unmarshal(receiverRecorder.Body.Bytes(), &receiver); err != nil {
 		t.Fatal(err)
 	}
-	if receiver.Token != "" || !strings.HasPrefix(receiver.URL, "http://192.168.60.9:8899/receive/") || strings.Contains(receiver.URL, "attacker.example") {
+	if receiver.Token != "" || !strings.HasPrefix(receiver.URL, "http://192.168.60.9:38899/receive/") || strings.Contains(receiver.URL, "attacker.example") {
 		t.Fatalf("receiver URL used an unsafe authority: %q", receiver.URL)
 	}
 	receiverExpected := receiver.URL
-	receiverToken := strings.TrimPrefix(receiver.URL, "http://192.168.60.9:8899/receive/")
+	receiverToken := strings.TrimPrefix(receiver.URL, "http://192.168.60.9:38899/receive/")
 	if receiverToken == "" || strings.Contains(receiverToken, "/") {
 		t.Fatalf("receiver URL did not contain a capability token: %q", receiver.URL)
 	}
@@ -509,7 +509,7 @@ func TestActiveReceiverManagementReusesCapabilityAndGeneratesOfflineQR(t *testin
 		t.Fatal(err)
 	}
 	module := NewWithStore(store, nil)
-	module.SetPublicBaseURLProvider(func() string { return "http://192.168.60.9:8899" })
+	module.SetPublicBaseURLProvider(func() string { return "http://192.168.60.9:38899" })
 	mux := http.NewServeMux()
 	module.Routes(mux)
 	request := func(method, target string) *httptest.ResponseRecorder {
@@ -531,7 +531,7 @@ func TestActiveReceiverManagementReusesCapabilityAndGeneratesOfflineQR(t *testin
 	if err := json.Unmarshal(created.Body.Bytes(), &receiver); err != nil {
 		t.Fatal(err)
 	}
-	if receiver.Token != "" || !strings.HasPrefix(receiver.URL, "http://192.168.60.9:8899/receive/") {
+	if receiver.Token != "" || !strings.HasPrefix(receiver.URL, "http://192.168.60.9:38899/receive/") {
 		t.Fatalf("management response leaked or omitted receiver capability: %#v", receiver)
 	}
 	var fields map[string]json.RawMessage
