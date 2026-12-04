@@ -263,7 +263,14 @@ func (b *platformBackend) trayLoop() {
 	b.className = class
 	callback := windows.NewCallback(b.wndProc)
 	instance, _, _ := procGetModuleHandleW.Call(0)
-	wc := wndClassEx{CbSize: uint32(unsafe.Sizeof(wndClassEx{})), WndProc: callback, Instance: instance, ClassName: class}
+	wc := wndClassEx{
+		CbSize:    uint32(unsafe.Sizeof(wndClassEx{})),
+		WndProc:   callback,
+		Instance:  instance,
+		Icon:      loadAppIcon(false),
+		IconSmall: loadAppIcon(true),
+		ClassName: class,
+	}
 	if _, _, callErr := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); callErr != syscall.Errno(0) && callErr != windows.ERROR_CLASS_ALREADY_EXISTS {
 		b.logger.Warn("native tray class registration failed", "error", callErr)
 		return
@@ -342,7 +349,7 @@ func (b *platformBackend) removeIcon(hwnd uintptr) {
 func (b *platformBackend) notifyData(hwnd uintptr) notifyIconData {
 	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: hwnd, UID: 1, CallbackMessage: wmTray}
 	nid.Flags = nifMessage | nifIcon | nifTip
-	nid.Icon, _, _ = procLoadIconW.Call(0, idiApplication)
+	nid.Icon = loadAppIcon(true)
 	tip, _ := windows.UTF16FromString("LocalBridge")
 	copy(nid.Tip[:], tip)
 	return nid

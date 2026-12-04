@@ -2551,3 +2551,157 @@ func TestClearReceivesHTTPAndPreservesFiles(t *testing.T) {
 		t.Fatalf("done.txt missing after reload: data=%q err=%v", string(data), err)
 	}
 }
+
+func TestFormatByteSize(t *testing.T) {
+	cases := []struct {
+		size int64
+		want string
+	}{
+		{-5, "0 B"},
+		{0, "0 B"},
+		{17, "17 B"},
+		{1023, "1023 B"},
+		{1024, "1.0 KB"},
+		{2560, "2.5 KB"},
+		{15482912, "14.8 MB"},
+		{1342177280, "1.25 GB"},
+	}
+	for _, tc := range cases {
+		if got := formatByteSize(tc.size); got != tc.want {
+			t.Fatalf("formatByteSize(%d) = %q, want %q", tc.size, got, tc.want)
+		}
+	}
+}
+
+func TestMobileCompanionPagesLiquidGlassCSPAndControls(t *testing.T) {
+	cfg := testConfig(t)
+	root := t.TempDir()
+	largePath := filepath.Join(root, "report.pdf")
+	smallPath := filepath.Join(root, "tiny.txt")
+	if err := os.WriteFile(largePath, bytes.Repeat([]byte("a"), 2560), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(smallPath, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := store.CreateShare([]string{largePath, smallPath}, "mobile-ui-check", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	getPage := func(path string) (*http.Response, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		res := rec.Result()
+		html := readBody(res)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d body=%s", path, res.StatusCode, html)
+		}
+		assertDynamicPageCSP(t, res, html)
+		return res, html
+	}
+
+	assertCommonDesignAndSecurity := func(name, html string) {
+		t.Helper()
+		lower := strings.ToLower(html)
+		if strings.Contains(lower, " style=") || strings.Contains(html, ".style.") {
+			t.Fatalf("%s page contains inline style attribute or DOM .style mutation", name)
+		}
+		if strings.Contains(lower, "http://") || strings.Contains(lower, "https://") {
+			t.Fatalf("%s page references an external URL/CDN", name)
+		}
+		for _, marker := range []string{
+			`lang="zh-CN"`,
+			`data-theme="system"`,
+			`#f5f5f7`,
+			`#1d1d1f`,
+			`#0066cc`,
+			`backdrop-filter:saturate(180%) blur(24px)`,
+			`-webkit-backdrop-filter:saturate(180%) blur(24px)`,
+			`prefers-color-scheme:dark`,
+			`9999px`,
+			`id="lang-toggle"`,
+			`id="theme-toggle"`,
+			`localbridge-mobile-lang`,
+			`localbridge-mobile-theme`,
+			`memoryStorage`,
+		} {
+			if !strings.Contains(html, marker) {
+				t.Fatalf("%s page is missing expected design/control marker %q", name, marker)
+			}
+		}
+	}
+
+	_, shareHTML := getPage("/share/" + share.Token)
+	assertCommonDesignAndSecurity("share", shareHTML)
+	for _, marker := range []string{
+		`2.5 KB`,
+		`5 B`,
+		`data-bytes="2560"`,
+		`data-count="2"`,
+		`局域网文件分享`,
+		`Shared files`,
+		`下载`,
+		`Download`,
+		`打开`,
+		`Open`,
+		`系统分享`,
+		`id="expiry-time"`,
+	} {
+		if !strings.Contains(shareHTML, marker) {
+			t.Fatalf("share page is missing expected UX marker %q", marker)
+		}
+	}
+	if strings.Contains(shareHTML, "2560 bytes") {
+		t.Fatal("share page still displays raw byte count instead of human-readable size")
+	}
+
+	receiveRes1, receiveHTML := getPage("/receive/" + receiver.Token)
+	receiveRes2, _ := getPage("/receive/" + receiver.Token)
+	if receiveRes1.Header.Get("Content-Security-Policy") == receiveRes2.Header.Get("Content-Security-Policy") {
+		t.Fatal("receive page CSP nonce was reused across requests")
+	}
+	assertCommonDesignAndSecurity("receive", receiveHTML)
+	for _, marker := range []string{
+		`id="dropzone"`,
+		`for="files"`,
+		`<input id="files" class="sr-only" type="file" multiple>`,
+		`id="file-list"`,
+		`id="queue-summary"`,
+		`id="clear-queue"`,
+		`id="send"`,
+		`id="progress"`,
+		`待发送`,
+		`等待 Windows 批准`,
+		`上传中 `,
+		`已完成`,
+		`失败`,
+		`Send files`,
+		`开始发送`,
+		`const chunk=4*1024*1024;`,
+		`Idempotency-Key`,
+		`Content-Range`,
+		`waitForApproval`,
+		`sessionBatch`,
+		`stableHash128`,
+		`queueItems.splice(idx,1);` + "\n      input.value='';",
+		`id="expiry-time"`,
+	} {
+		if !strings.Contains(receiveHTML, marker) {
+			t.Fatalf("receive page is missing expected UX/protocol marker %q", marker)
+		}
+	}
+}

@@ -9,6 +9,8 @@ Set-StrictMode -Version Latest
 $scriptRoot = Split-Path -Parent $PSCommandPath
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot ".."))
 $testScript = Join-Path $scriptRoot "test.ps1"
+$webRoot = Join-Path $repositoryRoot "web"
+$webPackageJson = Join-Path $webRoot "package.json"
 
 if ([string]::IsNullOrWhiteSpace($Output)) {
     throw "Build output must not be empty."
@@ -39,6 +41,29 @@ function Invoke-NativeCommand {
 
 Push-Location $repositoryRoot
 try {
+    if (Test-Path -LiteralPath $webPackageJson -PathType Leaf) {
+        $npmCmd = Get-Command npm -ErrorAction SilentlyContinue
+        if (-not $npmCmd) {
+            throw "npm is required to build the web frontend in '$webRoot'."
+        }
+
+        $nodeModules = Join-Path $webRoot "node_modules"
+        Push-Location $webRoot
+        try {
+            if (-not (Test-Path -LiteralPath $nodeModules -PathType Container)) {
+                $lockFile = Join-Path $webRoot "package-lock.json"
+                if (Test-Path -LiteralPath $lockFile -PathType Leaf) {
+                    Invoke-NativeCommand "npm ci" { & npm ci }
+                } else {
+                    Invoke-NativeCommand "npm install" { & npm install }
+                }
+            }
+            Invoke-NativeCommand "npm run build" { & npm run build }
+        } finally {
+            Pop-Location
+        }
+    }
+
     & $testScript
 
     Invoke-NativeCommand "go vet" { & go vet ./... }

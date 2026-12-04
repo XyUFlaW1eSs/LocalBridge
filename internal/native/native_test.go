@@ -235,6 +235,100 @@ func TestWindowClosePolicy(t *testing.T) {
 	}
 }
 
+func TestWindowResizeHitTestMapping(t *testing.T) {
+	cases := map[string]uintptr{
+		"n":  htTop,
+		"s":  htBottom,
+		"e":  htRight,
+		"w":  htLeft,
+		"ne": htTopRight,
+		"nw": htTopLeft,
+		"se": htBottomRight,
+		"sw": htBottomLeft,
+	}
+	for edge, want := range cases {
+		got, ok := windowResizeHitTest(edge)
+		if !ok || got != want {
+			t.Fatalf("edge %q: got=(%d, %v), want=(%d, true)", edge, got, ok, want)
+		}
+	}
+	for _, invalid := range []string{"", "N", "top", "center", "nw ", "drop"} {
+		if got, ok := windowResizeHitTest(invalid); ok || got != 0 {
+			t.Fatalf("invalid edge %q was accepted: (%d, %v)", invalid, got, ok)
+		}
+	}
+}
+
+func TestFramelessCalcClientTop(t *testing.T) {
+	if got := framelessCalcClientTop(100, 8, false); got != 100 {
+		t.Fatalf("restored client top=%d, want 100", got)
+	}
+	if got := framelessCalcClientTop(-8, 8, true); got != 0 {
+		t.Fatalf("maximized client top=%d, want 0", got)
+	}
+	if got := framelessCalcClientTop(-12, 12, true); got != 0 {
+		t.Fatalf("high-DPI maximized client top=%d, want 0", got)
+	}
+	if got := framelessCalcClientTop(0, -4, true); got != 0 {
+		t.Fatalf("negative frameY should clamp to 0, got %d", got)
+	}
+}
+
+func TestFramelessHitTestEdgesCornersAndMaximized(t *testing.T) {
+	// Include negative coordinates to simulate secondary monitor left of primary.
+	left, top, right, bottom := int32(-1200), int32(-200), int32(-20), int32(560)
+	bx, by := int32(8), int32(8)
+
+	tests := []struct {
+		name string
+		x, y int32
+		max  bool
+		want uintptr
+	}{
+		{name: "top-left corner", x: -1200, y: -200, want: htTopLeft},
+		{name: "top-right corner", x: -21, y: -195, want: htTopRight},
+		{name: "bottom-left corner", x: -1195, y: 555, want: htBottomLeft},
+		{name: "bottom-right corner", x: -21, y: 559, want: htBottomRight},
+		{name: "top edge", x: -600, y: -198, want: htTop},
+		{name: "bottom edge", x: -600, y: 556, want: htBottom},
+		{name: "left edge", x: -1196, y: 100, want: htLeft},
+		{name: "right edge", x: -24, y: 100, want: htRight},
+		{name: "interior client", x: -600, y: 100, want: htClient},
+		{name: "maximized top-right stays client", x: -21, y: -200, max: true, want: htClient},
+		{name: "maximized top edge stays client", x: -600, y: -200, max: true, want: htClient},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := framelessHitTest(tc.x, tc.y, left, top, right, bottom, bx, by, tc.max); got != tc.want {
+				t.Fatalf("got=%d, want=%d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPackScreenPointsAndPrimaryMouseButtonVK(t *testing.T) {
+	coords := [][2]int32{
+		{0, 0},
+		{1920, 42},
+		{-600, -198},
+		{-1, 1080},
+	}
+	for _, c := range coords {
+		lp := packScreenPoints(c[0], c[1])
+		gotX := int32(int16(lp & 0xffff))
+		gotY := int32(int16((lp >> 16) & 0xffff))
+		if gotX != c[0] || gotY != c[1] {
+			t.Fatalf("packScreenPoints(%d, %d) round-tripped to (%d, %d)", c[0], c[1], gotX, gotY)
+		}
+	}
+	if got := primaryMouseButtonVK(false); got != vkLButton {
+		t.Fatalf("unswapped primary mouse VK=%#x, want %#x", got, vkLButton)
+	}
+	if got := primaryMouseButtonVK(true); got != vkRButton {
+		t.Fatalf("swapped primary mouse VK=%#x, want %#x", got, vkRButton)
+	}
+}
+
 func TestTrayCommandRoutingAndExitOnce(t *testing.T) {
 	var views []string
 	for _, command := range []uint32{trayCommandOpenShare, trayCommandOpenReceive, trayCommandOpenSettings} {

@@ -274,7 +274,7 @@ func authentication(s *Server, next http.Handler) http.Handler {
 }
 
 func (s *Server) isLocalManagementPath(path string) bool {
-	return path == "/" || path == "/app" || strings.HasPrefix(path, "/app/") || strings.HasPrefix(path, "/api/v1/files/") || path == "/api/v1/settings" || strings.HasPrefix(path, "/api/v1/settings/")
+	return path == "/" || path == "/favicon.ico" || path == "/app" || strings.HasPrefix(path, "/app/") || strings.HasPrefix(path, "/api/v1/files/") || path == "/api/v1/settings" || strings.HasPrefix(path, "/api/v1/settings/") || path == "/api/v1/clipboard/status"
 }
 
 func requestIsLoopback(r *http.Request) bool {

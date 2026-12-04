@@ -105,21 +105,83 @@ func TestAuthentication(t *testing.T) {
 func TestAuthenticatedServerAllowsLoopbackGUI(t *testing.T) {
 	s := New("127.0.0.1:0", 0, 0, 0, slog.New(slog.NewTextHandler(io.Discard, nil)), func(mux *http.ServeMux) {
 		mux.HandleFunc("GET /app/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	})
 	s.SetAuthToken("0123456789abcdef")
-	local := httptest.NewRequest(http.MethodGet, "/app/", nil)
-	local.RemoteAddr = "127.0.0.1:1234"
-	localRecorder := httptest.NewRecorder()
-	s.http.Handler.ServeHTTP(localRecorder, local)
-	if localRecorder.Code != http.StatusOK {
-		t.Fatalf("loopback GUI should bypass management auth, got %d: %s", localRecorder.Code, localRecorder.Body.String())
+	for _, target := range []string{"/app/", "/favicon.ico"} {
+		local := httptest.NewRequest(http.MethodGet, target, nil)
+		local.RemoteAddr = "127.0.0.1:1234"
+		localRecorder := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(localRecorder, local)
+		if localRecorder.Code != http.StatusOK {
+			t.Fatalf("loopback %s should bypass management auth, got %d: %s", target, localRecorder.Code, localRecorder.Body.String())
+		}
+		remote := httptest.NewRequest(http.MethodGet, target, nil)
+		remote.RemoteAddr = "192.168.1.9:1234"
+		remoteRecorder := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(remoteRecorder, remote)
+		if remoteRecorder.Code != http.StatusUnauthorized {
+			t.Fatalf("remote %s should remain protected, got %d: %s", target, remoteRecorder.Code, remoteRecorder.Body.String())
+		}
 	}
-	remote := httptest.NewRequest(http.MethodGet, "/app/", nil)
-	remote.RemoteAddr = "192.168.1.9:1234"
-	remoteRecorder := httptest.NewRecorder()
-	s.http.Handler.ServeHTTP(remoteRecorder, remote)
-	if remoteRecorder.Code != http.StatusUnauthorized {
-		t.Fatalf("remote GUI should remain protected, got %d: %s", remoteRecorder.Code, remoteRecorder.Body.String())
+}
+
+func TestAuthenticatedServerAllowsLoopbackClipboardStatusOnly(t *testing.T) {
+	s := New("127.0.0.1:0", 0, 0, 0, slog.New(slog.NewTextHandler(io.Discard, nil)), func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /api/v1/clipboard/status", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"module": "clipboard", "enabled": true, "has_latest": false})
+		})
+		mux.HandleFunc("GET /api/v1/clipboard/latest", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"content": "secret"})
+		})
+		mux.HandleFunc("POST /api/v1/clipboard", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"accepted": true})
+		})
+	})
+	s.SetAuthToken("0123456789abcdef")
+
+	for _, addr := range []string{"127.0.0.1:1234", "[::1]:1234"} {
+		localStatus := httptest.NewRequest(http.MethodGet, "/api/v1/clipboard/status", nil)
+		localStatus.RemoteAddr = addr
+		recorder := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(recorder, localStatus)
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"module":"clipboard"`) {
+			t.Fatalf("loopback clipboard status (%s) should succeed without bearer token, got %d: %s", addr, recorder.Code, recorder.Body.String())
+		}
+	}
+
+	remoteStatus := httptest.NewRequest(http.MethodGet, "/api/v1/clipboard/status", nil)
+	remoteStatus.RemoteAddr = "192.168.1.9:1234"
+	remoteStatusRecorder := httptest.NewRecorder()
+	s.http.Handler.ServeHTTP(remoteStatusRecorder, remoteStatus)
+	if remoteStatusRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("non-loopback clipboard status without bearer token should return 401, got %d: %s", remoteStatusRecorder.Code, remoteStatusRecorder.Body.String())
+	}
+
+	remoteAuthedStatus := httptest.NewRequest(http.MethodGet, "/api/v1/clipboard/status", nil)
+	remoteAuthedStatus.RemoteAddr = "192.168.1.9:1234"
+	remoteAuthedStatus.Header.Set("Authorization", "Bearer 0123456789abcdef")
+	remoteAuthedRecorder := httptest.NewRecorder()
+	s.http.Handler.ServeHTTP(remoteAuthedRecorder, remoteAuthedStatus)
+	if remoteAuthedRecorder.Code != http.StatusOK {
+		t.Fatalf("authenticated non-loopback clipboard status should return 200, got %d: %s", remoteAuthedRecorder.Code, remoteAuthedRecorder.Body.String())
+	}
+
+	localLatest := httptest.NewRequest(http.MethodGet, "/api/v1/clipboard/latest", nil)
+	localLatest.RemoteAddr = "127.0.0.1:1234"
+	localLatestRecorder := httptest.NewRecorder()
+	s.http.Handler.ServeHTTP(localLatestRecorder, localLatest)
+	if localLatestRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback clipboard latest without bearer token must return 401, got %d: %s", localLatestRecorder.Code, localLatestRecorder.Body.String())
+	}
+
+	localPush := httptest.NewRequest(http.MethodPost, "/api/v1/clipboard", strings.NewReader(`{"content":"hello"}`))
+	localPush.RemoteAddr = "127.0.0.1:1234"
+	localPush.Header.Set("Content-Type", "application/json")
+	localPushRecorder := httptest.NewRecorder()
+	s.http.Handler.ServeHTTP(localPushRecorder, localPush)
+	if localPushRecorder.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback clipboard push without bearer token must return 401, got %d: %s", localPushRecorder.Code, localPushRecorder.Body.String())
 	}
 }
 

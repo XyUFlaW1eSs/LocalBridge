@@ -19,24 +19,36 @@
   - 通过本地选择器/Explorer 传入的文件路径只保存在私有存储 `storedFile.SourcePath`，接口对外返回的 `File` 仅含 `id`、`name`、`size`、`mime_type`、`sha256`；浏览器上传（`POST /api/v1/files/browser-shares`）则将 multipart 内容写入受控 `files.share_dir` 并标记 `owned: true`，删除或过期清理时同步清理归属文件。
   - 所有接口支持 `Idempotency-Key`（或请求体 `idempotency_key`）以防止重试产生重复会话。
 - **公开能力页面与安全下载**：
-  - `GET /share/{token}` 渲染移动端友好页面，列出全部文件，为安全栅格图片/视频提供内联预览，同时始终保留不依赖 JS 的普通 HTTP 打开/下载链接；`navigator.share()`/`canShare()` 仅作为渐进增强。
+  - `GET /share/{token}` 渲染自包含的 Liquid Glass 移动端页面（零外部 CDN、无内联 `style=` 属性、按响应随机 nonce CSP，支持简体中文/英文与浅色/深色/自动三态主题切换并以 `localStorage` + 内存存储兜底）：头部展示文件数、总大小与局域网直连状态，为安全栅格图片（`loading="lazy"`）与视频（`playsinline`）提供内联预览卡片，底部显示本地化有效期，同时始终保留不依赖 JS 的普通 HTTP 下载/打开链接；`navigator.share()`/`canShare()` 仅在安全上下文作为渐进增强启用。
   - `GET /share/{token}/files/{fileID}` 与 `HEAD` 委托 `http.ServeContent` 流式输出，完整支持 `Accept-Ranges: bytes`、非零起始 `Range` 断点下载、非法 Range 拒绝，并附加 `X-Content-SHA256`。
   - **下载完成通知语义**：仅当非条件 `HTTP 200 GET` 完整写出全部已校验字节且无中途取消/短写时，才发布 `file.sent` 事件；`HEAD` 与分片 `Range` 请求不触发重复发送完成通知。
 - **移动端上传、审批与断点续传**：
   - 桌面端“接收记录”视图复用同一个活跃接收入口（`POST /api/v1/files/receivers/ensure` 与 `GET /api/v1/files/receivers/active`），结合 `internal/network` 选出的最优局域网地址生成唯一离线 QR PNG 与上传链接。
+  - `GET /receive/{token}` 渲染同款自包含 Liquid Glass 移动端上传页（零外部 CDN、无内联 `style=`、按响应随机 nonce CSP、双语与三态主题切换），提供点击/拖拽选文件卡片、多文件队列展示（文件名、格式化大小、单文件移除、单文件状态徽标 `待发送`/`等待 Windows 批准`/`上传中 XX%`/`已完成`/`失败`）、单文件与总进度 `<progress>` 进度条及重试/继续发送交互。
   - 手机上传通过 `POST /receive/{token}/uploads` 创建上传任务，提交 `{name, size, sha256, session_id}`：
     - 当 `settings.auto_accept` 为 `false` 时，任务进入 `pending` 状态（HTTP `202`）并发布 `file.receive_requested`；手机端轮询 `GET /receive/{token}/uploads/{uploadID}` 等待 Windows 端调用 `/approve` 后才开始分片上传；若被 `/reject`，进入终态 `rejected`。
-    - 上传分片使用 `PUT /receive/{token}/uploads/{uploadID}` 配合 `Content-Range: bytes start-end/total`（单片上限 `16 MiB`），服务端校验连续偏移：对已持久化字节范围的相同重试幂等返回成功，跳偏或冲突字节返回 `409`。
+    - 上传分片使用 `PUT /receive/{token}/uploads/{uploadID}` 配合 `Content-Range: bytes start-end/total`（前端按 `4 MiB` 分片发送，服务端单片上限 `16 MiB`），服务端校验连续偏移：对已持久化字节范围的相同重试幂等返回成功，跳偏或冲突字节返回 `409`。
     - 为兼容普通局域网 HTTP 非安全上下文（无 `window.crypto.subtle`）及隐私模式禁用 `localStorage` 的浏览器，移动端脚本采用确定性 128-bit 降级恢复键与页面内存状态兜底，服务端通过匹配文件元数据校验幂等重用，大文件最终 SHA-256 由服务端在流式落盘完成后统一计算。
     - 接收完成的文件直接以发送端原始文件名落盘至 `files.receive_dir`（保留普通 Unicode、空格、多点扩展名、无扩展名与点文件；仅对 Windows 非法字符、末尾点/空格及保留设备名进行安全映射），发生重名冲突时自动编号去重（如 `stem (1).ext`），绝不覆盖已有文件，同时兼容读取历史 `<uploadID>-<name>` 文件。
     - 同一次手机多选携带统一 `session_id`，在 Windows 接收历史中按会话聚合展示；Web GUI 通过 `GET /api/v1/files/events` SSE 实时事件流（辅以自适应轮询与窗口焦点刷新）即时同步接收状态，并支持一键清除历史记录（保留本地已接收文件）。
 
-### 1.3 Web GUI 与静态安全（`internal/web` & `internal/server`）
-- **内嵌前端**：`internal/web/static/` 内嵌于 Go 二进制，挂载在 `/app/`，包含**文件分享**、**接收记录**、**设置**三大视图，零外部 CDN 依赖。
+### 1.3 Web GUI 与静态安全（`web/`、`internal/web` & `internal/server`）
+- **前端工程与分层架构（`web/`）**：
+  - 基于 **Preact + TypeScript + Vite**（测试采用 Vitest）构建，使用分层纯 CSS Tokens（`src/styles/tokens.css`、`glass.css`、`layout.css`、`components.css`）实现 Apple Liquid Glass 材质视觉、透明冰晶玻璃品牌图标（`.brand-emblem`）、内联 SVG 图标集、XHR 进度条上传与自定义 Liquid Glass 确认弹窗/Toast，零外部 CDN 依赖。
+  - 在桌面 WebView2 宿主内自动启用统一顶栏拖拽区（约 42px 高）与右上角 Windows 顺序（最小化 / 最大化-还原 / 关闭）Liquid Glass 悬浮胶囊，与文件传输居中子导航胶囊水平对齐，并在剪贴板/设置页保持空白拖拽区而不遮挡正文；普通浏览器访问时自动隐藏窗口控制胶囊与边缘缩放热区。
+  - 浏览器标签页通过 `/app/favicon.png`、`/app/favicon.ico` 与 `GET /favicon.ico` 加载同一套多尺寸品牌图标。
+  - 通过 `src/registry.ts` 中的懒加载 `ToolModule` 插件注册表按需加载三大顶层桌面模块：
+    - **文件传输**（`file-transfer`）：聚合**文件分享**（`#shares`）与**接收记录**（`#receives`）两个子视图，并展示待审批数量角标；
+    - **剪贴板**（`clipboard`）：仅通过 `GET /api/v1/clipboard/status` 只读查询模块状态，并展示当前局域网基准地址与 iPhone 快捷指令 Push/Pull 端点，绝不请求或展示剪贴板正文；
+    - **设置**（`settings`）：分组管理桌面集成、传输与通知、局域网分享地址，并展示未保存更改角标。
+  - 支持简体中文（默认）/ 英文双语切换与浅色 / 深色 / 跟随系统（Light/Dark/System）三态主题切换。
+- **内嵌静态资源与离线可构建性（`internal/web`）**：
+  - Vite 构建产物（`index.html` 与 `assets/` 下入口、样式及各模块懒加载 chunk）输出并提交至 `internal/web/static/`，通过 `//go:embed static` 打包进 Go 二进制并挂载在 `/app/`（`/` 与 `/app` 自动重定向至 `/app/`）；纯 Go `go test` / `go build` 无需 Node.js 即可完全离线运行。
+  - `internal/web/web.go` 对常见静态扩展名提供确定性 MIME 类型，拒绝路径穿越并返回 `404`，对入口文档施加严格 CSP（`script-src 'self'; style-src 'self'`，无 `'unsafe-inline'`，禁止外部来源）与 `Cache-Control: no-store`。
 - **浏览器安全边界（`browser_security.go`）**：
   - 所有响应附加 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`、`Cross-Origin-Resource-Policy: same-origin`、`Cache-Control: no-store` 与基础 CSP。
   - 管理接口写操作强制校验同源 `Origin` 与 `Sec-Fetch-Site`（兼容无浏览器的 CLI/iPhone 快捷指令请求）。
-  - 公开能力页面使用按响应生成的随机 nonce CSP，严禁内联执行 HTML/SVG 等主动内容。
+  - 公开能力页面使用按响应生成的随机 nonce CSP，无内联 `style=` 属性，且严禁内联渲染 HTML/SVG 等主动内容。
 
 ### 1.4 设置持久化与 Windows 原生集成（`internal/modules/settings` & `internal/native`）
 - **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`explorer_context_menu`、`auto_accept`、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；默认仅开启 `notification_sound`、`send_sound`、`receive_sound`。读取接口返回 `SettingsView`，附带 `has_unsaved_changes` 标记以及动态探测的可用局域网网卡候选列表与基准 URL。
@@ -46,7 +58,7 @@
 - **Windows 桌面能力**：
   - **开机自启与右键菜单**：仅写入当前用户 `HKCU` 注册表（无需管理员权限），右键菜单名称为 `通过 LocalBridge 分享`，命令带引号以支持空格与中文/Unicode 路径。
   - **单实例分享交接**：使用按监听端口隔离的 Windows 命名内核对象实现单实例租约；右键多选触发新进程时，优先通过回环 `POST /api/v1/files/shares`（携带稳定幂等键）把整批文件交给运行中实例，超时或失败再自行接管启动。
-  - **WebView2 宿主与托盘**：纯 Go `go-webview2` 窗口仅导航至本地 `/app/` 来源；开启 `minimize_to_tray` 时拦截窗口关闭转为隐藏，通过 Win32 托盘菜单恢复页面或触发唯一一次优雅退出流程。
+  - **WebView2 无边框宿主、图标与托盘**：纯 Go `go-webview2` 窗口仅导航至本地 `/app/` 来源；通过 `WM_NCCALCSIZE`、`WM_NCHITTEST`、Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` 与 `DwmExtendFrameIntoClientArea` 移除系统原生标题栏并保留圆角、DWM 阴影、Aero Snap 与四边/四角缩放；通过 `Bind`/`Init`/`Eval` 仅暴露窗口最小化、最大化/还原、关闭、拖拽、顶边缩放与最大化状态同步（不暴露任何文件或凭据能力）；开启 `minimize_to_tray` 时关闭按钮与系统关闭消息统一拦截隐藏至托盘，从托盘恢复时保持既有最大化状态。`cmd/localbridge/rsrc_windows_{amd64,arm64,386}.syso` 在 `CGO_ENABLED=0` 下内嵌 `RT_GROUP_ICON`（ID `1`，含 16/24/32/48/64/128/256px 帧），同时驱动 `.exe` 图标、窗口/任务栏大/小图标（`IconId: 1` + `WM_SETICON`）及系统托盘图标（`LoadImageW` 配合 `IDI_APPLICATION` 回退）。
 
 ### 1.5 设备配对、传输与同步引擎（`internal/modules/device` / `transport` / `syncstore`）
 - **设备配对与 Token 生命周期**：`POST /api/v1/devices/pair` 校验配置中的 `pairing_code`，发放 256-bit Peer Token；支持 `POST /api/v1/devices/{id}/token/rotate` 在 `token_overlap_ttl` 内平滑轮换，过期或被 `DELETE` 的对端立即失效。
@@ -75,17 +87,17 @@
 
 ### 2.2 剪贴板与设备同步接口
 
-| 方法与路径 | 说明 |
-| --- | --- |
-| `POST /api/v1/clipboard` | 接收 JSON（`content`/`text`）或 `text/plain` 文本，写入本地剪贴板并返回 `accepted` |
-| `GET /api/v1/clipboard/latest` | 获取内存中最新的剪贴板文本条目（为空返回 `404`） |
-| `GET /api/v1/clipboard/status` | 返回剪贴板模块启用状态与是否有最新条目 |
-| `GET /api/v1/devices` / `GET /api/v1/devices/{id}` | 查询本地设备信息与已配对对端元数据（不含 Token） |
-| `GET /api/v1/devices/discovered` | 查询 UDP 局域网发现的临时可达节点（不代表已信任） |
-| `POST /api/v1/devices/pair` | 使用 `pairing_code` 显式配对对端，单次返回 Peer Token |
-| `POST /api/v1/devices/{id}/token/rotate` | 轮换目标对端 Token，旧 Token 在重叠期内保持有效 |
-| `DELETE /api/v1/devices/{id}` | 撤销并删除指定对端 |
-| `GET /api/v1/sync/jobs` / `GET /api/v1/sync/jobs/{id}` | 只读查询同步任务列表（`limit` 范围 `1..1000`）与详情 |
+| 方法与路径 | 说明 | 认证边界 |
+| --- | --- | --- |
+| `POST /api/v1/clipboard` | 接收 JSON（`content`/`text`）或 `text/plain` 文本，写入本地剪贴板并返回 `accepted` | 启用认证时需 Bearer/Peer Token（回环不豁免） |
+| `GET /api/v1/clipboard/latest` | 获取内存中最新的剪贴板文本条目（为空返回 `404`） | 启用认证时需 Bearer/Peer Token（回环不豁免） |
+| `GET /api/v1/clipboard/status` | 返回剪贴板模块启用状态与是否有最新条目（不含正文） | 本机回环免认证只读访问；非回环启用认证时需 Bearer/Peer Token |
+| `GET /api/v1/devices` / `GET /api/v1/devices/{id}` | 查询本地设备信息与已配对对端元数据（不含 Token） | 启用认证时需 Bearer/Peer Token |
+| `GET /api/v1/devices/discovered` | 查询 UDP 局域网发现的临时可达节点（不代表已信任） | 启用认证时需 Bearer/Peer Token |
+| `POST /api/v1/devices/pair` | 使用 `pairing_code` 显式配对对端，单次返回 Peer Token | 启用认证时需 Bearer/Peer Token（另校验配对码） |
+| `POST /api/v1/devices/{id}/token/rotate` | 轮换目标对端 Token，旧 Token 在重叠期内保持有效 | 启用认证时需管理 Token 或该设备自身有效 Token（未启用认证时支持本机回环） |
+| `DELETE /api/v1/devices/{id}` | 撤销并删除指定对端 | 启用认证时需 Bearer/Peer Token |
+| `GET /api/v1/sync/jobs` / `GET /api/v1/sync/jobs/{id}` | 只读查询同步任务列表（`limit` 范围 `1..1000`）与详情 | 启用认证时需 Bearer/Peer Token |
 
 ### 2.3 文件管理与公开能力接口
 
@@ -102,7 +114,9 @@
 | 公开上传页面 | `GET /receive/{token}`、`GET /receive/{token}/metadata` | 移动端多文件选择上传页面与元信息 |
 | 断点上传协议 | `POST /receive/{token}/uploads`、`GET/PUT /receive/{token}/uploads/{uploadID}` | 创建上传任务、查询已落盘 `received_bytes`/状态、按 `Content-Range` 分片上传 |
 
-> **文件管理权限边界**：即使 `security.auth_enabled` 为 `false`，`/api/v1/files/*` 与 `/api/v1/settings*` 仍只允许本机回环请求，拒绝未认证的局域网直接管理调用（返回 `403`）；启用认证后需携带管理 Bearer Token 或已配对 Peer Token（部分仅管理方接口拒绝 Peer Token）。
+> **本机回环与文件管理权限边界**：
+> - 即使 `security.auth_enabled` 为 `false`，`/api/v1/files/*` 与 `/api/v1/settings*` 仍只允许本机回环请求，拒绝未认证的局域网直接管理调用（返回 `403`）；启用认证后非回环访问需携带管理 Bearer Token 或已配对 Peer Token（部分仅管理方接口拒绝 Peer Token）。
+> - 当 `security.auth_enabled` 为 `true` 时，服务认证层（`isLocalManagementPath`）仅对本机回环请求放行 `/`、`/favicon.ico`、`/app`、`/app/*`、`/api/v1/files/*`、`/api/v1/settings*` 与只读 `GET /api/v1/clipboard/status`；`GET /api/v1/clipboard/latest` 与 `POST /api/v1/clipboard`（以及任意非回环对 `/api/v1/clipboard/status` 的访问）仍严格要求有效 Bearer/Peer Token（缺失或无效返回 `401`）。
 
 ### 2.4 CLI 参数契约
 
@@ -132,24 +146,33 @@
 
 ### 3.2 官方构建、测试与发布工作流
 
-所有官方脚本位于 `scripts/` 目录，不依赖当前工作目录：
+所有官方脚本位于 `scripts/` 目录，不依赖当前工作目录；由于预构建后的 `internal/web/static/` 随仓库提交，纯 Go 测试（`scripts/test.ps1` / `go test ./...`）与直接 `go build` 均可在无 Node.js 环境下离线运行。完整构建脚本会自动先编译 `web/` 前端至 `internal/web/static/` 再执行 Go 测试、静态检查与二进制构建（任意步骤失败均返回非零退出码）：
 
 ```powershell
-# 1. 运行全量 Go 测试
+# 1. 运行全量 Go 测试（离线可用，使用仓库内嵌的 internal/web/static/）
 powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1
 
-# 2. 静态检查（gofmt + go vet）
+# 2. 前端类型检查、静态构建与 Vitest 单元测试（修改 web/ 时）
+npm run build --prefix web
+npm test --prefix web
+
+# 3. 静态检查（gofmt + go vet）
 powershell -ExecutionPolicy Bypass -File .\scripts\lint.ps1
 
-# 3. 测试 + vet + 构建 Windows 可执行文件（默认输出 dist\localbridge.exe）
+# 4. 完整构建：构建 web/ -> internal/web/static/ + Go 测试 + go vet + 构建 Windows 可执行文件（默认 dist\localbridge.exe）
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
-# 4. 前台运行并观察日志（自动识别仓库模式或发行包模式）
+# 5. 前台运行并观察日志（自动识别仓库模式或发行包模式）
 powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1
 
-# 5. 构建干净发行包（含白名单校验、ZIP 压缩与 .sha256 校验文件）
+# 6. 构建干净发行包（内部调用 build.ps1，含白名单校验、ZIP 压缩与 .sha256 校验文件）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.2.0
+
+# 7. 可选：从 assets/icons/localbridge-512.png 重新生成多尺寸 ICO、Web Favicon 与多架构 .syso 图标资源
+go run .\scripts\gen_icons.go
 ```
+
+> **跨平台构建脚本（`scripts/build.sh`）**：在 POSIX 环境中，当存在 `web/package.json` 且系统可用 `npm` 时自动安装依赖（缺失 `web/node_modules` 时优先 `npm ci`）并执行 `npm run build` 更新 `internal/web/static/`，随后依次执行 `go test ./...`、`go vet ./...` 与 `go build` 输出至 `dist/localbridge`；Windows 下的 `scripts/build.ps1` 存在 `web/package.json` 时要求 `npm` 可用以确保发行产物与前端源码严格一致。
 
 ### 3.3 部署与安全运维要点
 1. **防火墙仅放行 Private 配置文件**：
