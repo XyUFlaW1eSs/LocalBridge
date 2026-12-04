@@ -76,12 +76,13 @@ New-Item -ItemType Directory -Path $releaseRoot | Out-Null
 
 $buildScript = Join-Path $scriptRoot "build.ps1"
 $releaseExecutable = Join-Path $releaseRoot "localbridge.exe"
-& $buildScript -Output $releaseExecutable -Version $Version
+& $buildScript -Output $releaseExecutable -Version $Version -HideConsole
 if (-not (Test-Path -LiteralPath $releaseExecutable -PathType Leaf)) {
     throw "Release executable was not created: $releaseExecutable"
 }
 
 $packageFiles = @(
+    @{ Source = (Join-Path $repositoryRoot "configs\config.release.yaml"); Destination = (Join-Path $releaseRoot "config.yaml") },
     @{ Source = (Join-Path $repositoryRoot "configs\config.example.yaml"); Destination = (Join-Path $releaseRoot "config.example.yaml") },
     @{ Source = (Join-Path $repositoryRoot "README.md"); Destination = (Join-Path $releaseRoot "README.md") },
     @{ Source = (Join-Path $repositoryRoot "docs\README.zh-CN.md"); Destination = (Join-Path $releaseRoot "README.zh-CN.md") },
@@ -119,6 +120,7 @@ foreach ($shortcutFile in $shortcutFiles) {
 }
 
 $allowedFiles = @(
+    "config.yaml",
     "config.example.yaml",
     "LICENSE",
     "localbridge.exe",

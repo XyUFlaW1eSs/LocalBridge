@@ -20,5 +20,5 @@ clipboard:
   watch_interval: 500ms
 
 logging:
-  level: "debug"
-  format: "text"
+  level: "info"
+  format: "pretty"

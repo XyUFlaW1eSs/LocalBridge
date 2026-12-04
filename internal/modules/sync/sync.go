@@ -26,12 +26,12 @@ func New(store *syncstore.Store, logger *slog.Logger) *Module {
 func (m *Module) Name() string { return "sync" }
 
 func (m *Module) Start(context.Context) error {
-	m.logger.Info("sync module started")
+	m.logger.Debug("sync module started")
 	return nil
 }
 
 func (m *Module) Stop(context.Context) error {
-	m.logger.Info("sync module stopped")
+	m.logger.Debug("sync module stopped")
 	return nil
 }
 

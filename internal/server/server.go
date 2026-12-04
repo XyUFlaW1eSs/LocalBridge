@@ -158,7 +158,11 @@ func (s *Server) SetRuntimeInfo(info RuntimeInfo) { s.runtimeInfo = info }
 func (s *Server) SetRuntimeConfig(value any) { s.runtimeConfig = value }
 
 func (s *Server) Start() error {
-	s.logger.Info("API server started", "address", s.http.Addr, "scheme", s.Scheme(), "certificate_sha256", s.CertificateFingerprint())
+	attrs := []any{"address", s.http.Addr, "scheme", s.Scheme()}
+	if s.tlsEnabled {
+		attrs = append(attrs, "certificate_sha256", s.CertificateFingerprint())
+	}
+	s.logger.Debug("HTTP listener started", attrs...)
 	var err error
 	if s.tlsEnabled {
 		err = s.http.ListenAndServeTLS("", "")
@@ -180,8 +184,73 @@ func requestLogging(logger *slog.Logger, next http.Handler) http.Handler {
 		started := time.Now()
 		capture := &responseCapture{ResponseWriter: w}
 		next.ServeHTTP(capture, r)
-		logger.Info("HTTP request", "request_id", requestIDFrom(r), "method", r.Method, "path", redactRequestPath(r.URL.Path), "remote", r.RemoteAddr, "status", capture.status(), "response_bytes", capture.bytes, "duration", time.Since(started).String())
+		status := capture.status()
+		level := requestLogLevel(r.Method, r.URL.Path, status)
+		if !logger.Enabled(r.Context(), level) {
+			return
+		}
+		attrs := make([]slog.Attr, 0, 5)
+		attrs = append(attrs,
+			slog.Int("status", status),
+			slog.Duration("duration", time.Since(started)),
+		)
+		if capture.bytes > 0 {
+			attrs = append(attrs, slog.Int("bytes", capture.bytes))
+		}
+		if remote := remoteHost(r.RemoteAddr); remote != "" {
+			attrs = append(attrs, slog.String("remote", remote))
+		}
+		if status >= 400 || level == slog.LevelDebug {
+			attrs = append(attrs, slog.String("request_id", requestIDFrom(r)))
+		}
+		logger.LogAttrs(r.Context(), level, r.Method+" "+redactRequestPath(r.URL.Path), attrs...)
 	})
+}
+
+func requestLogLevel(method, path string, status int) slog.Level {
+	switch {
+	case status >= 500:
+		return slog.LevelError
+	case status >= 400:
+		return slog.LevelWarn
+	case isQuietRequestPath(method, path):
+		return slog.LevelDebug
+	default:
+		return slog.LevelInfo
+	}
+}
+
+func isQuietRequestPath(method, path string) bool {
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	if path == "/" || path == "/favicon.ico" || path == "/app" || strings.HasPrefix(path, "/app/") {
+		return true
+	}
+	switch path {
+	case "/api/v1/system/health",
+		"/api/v1/system/capabilities",
+		"/api/v1/files/shares",
+		"/api/v1/files/receives",
+		"/api/v1/files/receivers/active",
+		"/api/v1/files/events",
+		"/api/v1/clipboard/status",
+		"/api/v1/settings":
+		return true
+	default:
+		return false
+	}
+}
+
+func remoteHost(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		return strings.Trim(host, "[]")
+	}
+	return strings.Trim(trimmed, "[]")
 }
 
 type requestIDKey struct{}

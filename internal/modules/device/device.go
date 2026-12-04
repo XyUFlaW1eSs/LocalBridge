@@ -112,7 +112,7 @@ func (m *Module) Start(ctx context.Context) error {
 	m.mu.RLock()
 	count := len(m.peers)
 	m.mu.RUnlock()
-	m.logger.Info("device module started", "device_id", m.cfg.ID, "peer_count", count, "registry_path", m.cfg.RegistryPath)
+	m.logger.Debug("device module started", "device_id", m.cfg.ID, "peer_count", count)
 	if m.discovery.Enabled {
 		if err := m.startDiscovery(runCtx); err != nil {
 			lifecycleCancel()
@@ -151,7 +151,7 @@ func (m *Module) Stop(context.Context) error {
 		m.discoveryConn = nil
 	}
 	m.discoveryMu.Unlock()
-	m.logger.Info("device module stopped")
+	m.logger.Debug("device module stopped")
 	return nil
 }
 

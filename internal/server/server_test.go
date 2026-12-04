@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/json"
@@ -285,5 +286,59 @@ func TestEffectiveConfigDiagnosticsRequireManagementToken(t *testing.T) {
 	s.http.Handler.ServeHTTP(managementRecorder, management)
 	if managementRecorder.Code != http.StatusOK {
 		t.Fatalf("management token could not read diagnostics: %d %s", managementRecorder.Code, managementRecorder.Body.String())
+	}
+}
+
+func TestRequestLoggingLevelsAndRedaction(t *testing.T) {
+	newTestServer := func(level slog.Level, buf *bytes.Buffer) *Server {
+		return New("127.0.0.1:0", 0, 0, 0, slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: level})), func(mux *http.ServeMux) {
+			mux.HandleFunc("GET /app/assets/index.js", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+			mux.HandleFunc("GET /api/v1/files/shares", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+			mux.HandleFunc("GET /api/v1/clipboard/status", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+			mux.HandleFunc("POST /api/v1/clipboard", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+			mux.HandleFunc("GET /api/v1/boom", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		})
+	}
+
+	var infoBuf bytes.Buffer
+	infoServer := newTestServer(slog.LevelInfo, &infoBuf)
+	for _, target := range []string{
+		"/api/v1/system/health",
+		"/app/assets/index.js",
+		"/api/v1/files/shares",
+		"/api/v1/clipboard/status",
+	} {
+		rec := httptest.NewRecorder()
+		infoServer.http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d", target, rec.Code)
+		}
+	}
+	if infoBuf.Len() != 0 {
+		t.Fatalf("quiet 200 requests must not log at INFO level:\n%s", infoBuf.String())
+	}
+
+	infoServer.http.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/clipboard", nil))
+	if !strings.Contains(infoBuf.String(), "level=INFO") || !strings.Contains(infoBuf.String(), "POST /api/v1/clipboard") {
+		t.Fatalf("business request missing INFO log: %s", infoBuf.String())
+	}
+
+	infoBuf.Reset()
+	infoServer.http.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/missing", nil))
+	if !strings.Contains(infoBuf.String(), "level=WARN") || !strings.Contains(infoBuf.String(), "request_id=") {
+		t.Fatalf("404 must log at WARN with request_id: %s", infoBuf.String())
+	}
+
+	infoBuf.Reset()
+	infoServer.http.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/boom", nil))
+	if !strings.Contains(infoBuf.String(), "level=ERROR") || !strings.Contains(infoBuf.String(), "request_id=") {
+		t.Fatalf("500 must log at ERROR with request_id: %s", infoBuf.String())
+	}
+
+	var debugBuf bytes.Buffer
+	debugServer := newTestServer(slog.LevelDebug, &debugBuf)
+	debugServer.http.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/system/health", nil))
+	if !strings.Contains(debugBuf.String(), "level=DEBUG") || !strings.Contains(debugBuf.String(), "GET /api/v1/system/health") {
+		t.Fatalf("quiet request missing at DEBUG level: %s", debugBuf.String())
 	}
 }

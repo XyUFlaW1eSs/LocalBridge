@@ -297,3 +297,48 @@ func TestCredentialDiagnosticsShowStateWithoutNamesPathsOrSecrets(t *testing.T) 
 		t.Fatalf("credential protection state missing: %s", text)
 	}
 }
+
+func TestLoggingDefaultsValidationAndCheckedInConfigs(t *testing.T) {
+	def := Default()
+	if def.Logging.Level != "info" || def.Logging.Format != "pretty" {
+		t.Fatalf("unexpected default logging config: %#v", def.Logging)
+	}
+	for _, valid := range []LoggingConfig{
+		{Level: "", Format: ""},
+		{Level: "DEBUG", Format: "PRETTY"},
+		{Level: "info", Format: "text"},
+		{Level: "Warn", Format: "Json"},
+		{Level: "error", Format: "pretty"},
+	} {
+		cfg := Default()
+		cfg.Logging = valid
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("valid logging config %#v rejected: %v", valid, err)
+		}
+	}
+	for _, invalid := range []LoggingConfig{
+		{Level: "trace", Format: "pretty"},
+		{Level: "info", Format: "yaml"},
+	} {
+		cfg := Default()
+		cfg.Logging = invalid
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("invalid logging config %#v accepted", invalid)
+		}
+	}
+
+	checkedIn := map[string]LoggingConfig{
+		filepath.Join("..", "..", "configs", "config.dev.yaml"):     {Level: "info", Format: "pretty"},
+		filepath.Join("..", "..", "configs", "config.release.yaml"): {Level: "warn", Format: "text"},
+		filepath.Join("..", "..", "configs", "config.example.yaml"): {Level: "info", Format: "text"},
+	}
+	for path, want := range checkedIn {
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("load checked-in config %s: %v", path, err)
+		}
+		if cfg.Logging != want {
+			t.Fatalf("config %s logging = %#v, want %#v", path, cfg.Logging, want)
+		}
+	}
+}

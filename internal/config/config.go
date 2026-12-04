@@ -129,7 +129,7 @@ func Default() Config {
 		Clipboard: ClipboardConfig{Enabled: true, MaxTextBytes: 1024 * 1024, WatchInterval: 300 * time.Millisecond},
 		Files:     FilesConfig{Enabled: true, StorePath: "data/files.json", ShareDir: "data/shared", ReceiveDir: "data/received", MaxFileBytes: 2 * 1024 * 1024 * 1024, MaxTotalBytes: 4 * 1024 * 1024 * 1024, MaxFilesPerShare: 100, ShareTTL: 24 * time.Hour, UploadTTL: 24 * time.Hour},
 		Settings:  SettingsConfig{StorePath: "data/settings.json"},
-		Logging:   LoggingConfig{Level: "info", Format: "text"},
+		Logging:   LoggingConfig{Level: "info", Format: "pretty"},
 		metadata:  loadMetadata{Source: "defaults", SourceVersion: CurrentVersion},
 	}
 }
@@ -603,6 +603,16 @@ func (c Config) Validate() error {
 	}
 	if c.Settings.StorePath == "" {
 		return errors.New("settings.store_path must not be empty")
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Logging.Level)) {
+	case "", "debug", "info", "warn", "error":
+	default:
+		return fmt.Errorf("logging.level must be debug, info, warn, or error: %q", c.Logging.Level)
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Logging.Format)) {
+	case "", "pretty", "text", "json":
+	default:
+		return fmt.Errorf("logging.format must be pretty, text, or json: %q", c.Logging.Format)
 	}
 	return nil
 }

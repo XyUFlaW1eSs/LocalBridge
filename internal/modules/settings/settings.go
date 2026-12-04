@@ -37,8 +37,8 @@ func New(cfg config.SettingsConfig, logger *slog.Logger) (*Module, error) {
 }
 
 func (m *Module) Name() string                { return "settings" }
-func (m *Module) Start(context.Context) error { m.logger.Info("settings module started"); return nil }
-func (m *Module) Stop(context.Context) error  { m.logger.Info("settings module stopped"); return nil }
+func (m *Module) Start(context.Context) error { m.logger.Debug("settings module started"); return nil }
+func (m *Module) Stop(context.Context) error  { m.logger.Debug("settings module stopped"); return nil }
 func (m *Module) Store() *Store               { return m.store }
 
 // SetNetworkResolver connects settings presentation to the same resolver used

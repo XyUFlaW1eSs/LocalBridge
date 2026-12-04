@@ -39,6 +39,7 @@ if ([string]::IsNullOrWhiteSpace($Config)) {
     if ($repositoryMode) {
         $configCandidates = @(
             (Join-Path $baseRoot "configs\config.yaml"),
+            (Join-Path $baseRoot "configs\config.dev.yaml"),
             (Join-Path $baseRoot "configs\config.example.yaml")
         )
     } else {
@@ -63,7 +64,11 @@ if ([string]::IsNullOrWhiteSpace($Config) -or -not (Test-Path -LiteralPath $Conf
     throw "LocalBridge configuration was not found for $mode mode. Provide -Config with an existing file."
 }
 
-Write-Host "Starting LocalBridge in the foreground. Logs are printed below. Press Ctrl+C to stop."
+if ($repositoryMode) {
+    Write-Host "Starting LocalBridge in the foreground. Logs are printed below. Press Ctrl+C to stop."
+} else {
+    Write-Host "Starting LocalBridge release GUI build (no console window)."
+}
 Write-Host "Executable: $Executable"
 Write-Host "Config:     $Config"
 Write-Host "Working dir: $baseRoot"

@@ -110,8 +110,8 @@ func (m *Module) CreateShare(paths []string, idempotencyKey string) (Share, erro
 }
 
 func (m *Module) Name() string                { return "files" }
-func (m *Module) Start(context.Context) error { m.logger.Info("files module started"); return nil }
-func (m *Module) Stop(context.Context) error  { m.logger.Info("files module stopped"); return nil }
+func (m *Module) Start(context.Context) error { m.logger.Debug("files module started"); return nil }
+func (m *Module) Stop(context.Context) error  { m.logger.Debug("files module stopped"); return nil }
 
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/files/shares", m.handleListShares)

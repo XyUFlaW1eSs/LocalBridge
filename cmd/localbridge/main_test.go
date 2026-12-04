@@ -303,3 +303,40 @@ func TestWaitForReadyStopsPromptlyWhenContextIsCanceled(t *testing.T) {
 		t.Fatalf("canceled readiness wait: err=%v probes=%d waits=%d", err, probeCalls, waitCalls)
 	}
 }
+
+func TestResolveConfigPathProbingOrder(t *testing.T) {
+	exe := filepath.Join(`C:\Apps\LocalBridge`, "localbridge.exe")
+	exeCfg := filepath.Join(filepath.Dir(exe), "config.yaml")
+
+	t.Run("explicit -config flag always wins", func(t *testing.T) {
+		got := resolveConfigPath("custom.yaml", true, exe, func(string) bool { return true })
+		if got != "custom.yaml" {
+			t.Fatalf("resolveConfigPath = %q, want custom.yaml", got)
+		}
+	})
+
+	t.Run("prefers config.yaml next to executable", func(t *testing.T) {
+		got := resolveConfigPath(defaultConfigFlagValue, false, exe, func(p string) bool {
+			return p == exeCfg || p == "config.yaml" || p == defaultConfigFlagValue
+		})
+		if got != exeCfg {
+			t.Fatalf("resolveConfigPath = %q, want %q", got, exeCfg)
+		}
+	})
+
+	t.Run("falls back to working directory config.yaml", func(t *testing.T) {
+		got := resolveConfigPath(defaultConfigFlagValue, false, exe, func(p string) bool {
+			return p == "config.yaml" || p == defaultConfigFlagValue
+		})
+		if got != "config.yaml" {
+			t.Fatalf("resolveConfigPath = %q, want config.yaml", got)
+		}
+	})
+
+	t.Run("falls back to configs/config.yaml when none exist", func(t *testing.T) {
+		got := resolveConfigPath(defaultConfigFlagValue, false, exe, func(string) bool { return false })
+		if got != defaultConfigFlagValue {
+			t.Fatalf("resolveConfigPath = %q, want %q", got, defaultConfigFlagValue)
+		}
+	})
+}

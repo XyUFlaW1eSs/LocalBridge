@@ -44,9 +44,9 @@ func (m *Module) Name() string { return "clipboard" }
 func (m *Module) Start(ctx context.Context) error {
 	watchCtx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
-	m.logger.Info("clipboard module starting", "device_id", m.device.ID, "watch_interval", m.cfg.WatchInterval.String(), "max_text_bytes", m.cfg.MaxTextBytes)
+	m.logger.Debug("clipboard module starting", "device_id", m.device.ID, "watch_interval", m.cfg.WatchInterval.String(), "max_text_bytes", m.cfg.MaxTextBytes)
 	if content, err := m.platform.ReadText(); err == nil {
-		m.logger.Info("initial system clipboard read", "bytes", len([]byte(content)), "hash", contentHash(content))
+		m.logger.Debug("initial system clipboard read", "bytes", len([]byte(content)), "hash", shortHash(contentHash(content)))
 		m.onPlatformChange(content)
 	} else if !errors.Is(err, ErrUnsupportedPlatform) {
 		m.logger.Warn("initial system clipboard read failed", "error", err)
@@ -70,7 +70,7 @@ func (m *Module) Start(ctx context.Context) error {
 			m.logger.Warn("clipboard watcher stopped", "error", err)
 		}
 	}()
-	m.logger.Info("clipboard watcher started")
+	m.logger.Debug("clipboard watcher started")
 	return nil
 }
 
@@ -78,7 +78,7 @@ func (m *Module) Stop(context.Context) error {
 	if m.cancel != nil {
 		m.cancel()
 	}
-	m.logger.Info("clipboard module stopped")
+	m.logger.Debug("clipboard module stopped")
 	return nil
 }
 
@@ -93,11 +93,11 @@ func (m *Module) handleLatest(w http.ResponseWriter, r *http.Request) {
 	item := m.latest
 	m.mu.RUnlock()
 	if item == nil {
-		m.logger.Info("clipboard pull returned empty", "remote", r.RemoteAddr)
+		m.logger.Debug("clipboard pull returned empty", "remote", r.RemoteAddr)
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "clipboard is empty"})
 		return
 	}
-	m.logger.Info("clipboard sent to client", "remote", r.RemoteAddr, "bytes", len([]byte(item.Content)), "hash", item.Hash, "source", item.Source)
+	m.logger.Info("clipboard sent to client", "remote", r.RemoteAddr, "bytes", len([]byte(item.Content)), "hash", shortHash(item.Hash), "source", item.Source)
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -110,7 +110,7 @@ func (m *Module) handleStatus(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (m *Module) handlePush(w http.ResponseWriter, r *http.Request) {
-	m.logger.Info("clipboard push received", "remote", r.RemoteAddr, "content_type", r.Header.Get("Content-Type"))
+	m.logger.Debug("clipboard push received", "remote", r.RemoteAddr, "content_type", r.Header.Get("Content-Type"))
 	r.Body = http.MaxBytesReader(w, r.Body, int64(m.cfg.MaxTextBytes)+64*1024)
 	req, encoding, err := decodePushRequest(r.Body, r.Header.Get("Content-Type"))
 	if err != nil {
@@ -142,7 +142,7 @@ func (m *Module) handlePush(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	m.logger.Info("clipboard push processed", "remote", r.RemoteAddr, "accepted", accepted, "bytes", len([]byte(content)), "hash", item.Hash, "device_id", item.DeviceID, "encoding", encoding)
+	m.logger.Debug("clipboard push processed", "remote", r.RemoteAddr, "accepted", accepted, "bytes", len([]byte(content)), "hash", shortHash(item.Hash), "device_id", item.DeviceID, "encoding", encoding)
 	writeJSON(w, http.StatusOK, pushResponse{Accepted: accepted, Item: item})
 }
 
@@ -173,12 +173,12 @@ func (m *Module) onPlatformChange(content string) {
 	if until, ok := m.suppress[hash]; ok && time.Now().Before(until) {
 		delete(m.suppress, hash)
 		m.mu.Unlock()
-		m.logger.Info("system clipboard change ignored: self-write", "bytes", len([]byte(content)), "hash", hash)
+		m.logger.Debug("system clipboard change ignored: self-write", "bytes", len([]byte(content)), "hash", shortHash(hash))
 		return
 	}
 	m.mu.Unlock()
 	if _, _, err := m.accept(context.Background(), content, "text", "text/plain", hash, m.device.ID, "", "local"); err != nil {
-		m.logger.Error("failed to process local clipboard change", "bytes", len([]byte(content)), "hash", hash, "error", err)
+		m.logger.Error("failed to process local clipboard change", "bytes", len([]byte(content)), "hash", shortHash(hash), "error", err)
 	}
 }
 
@@ -191,7 +191,7 @@ func (m *Module) accept(_ context.Context, content, typ, mime, hash, deviceID, i
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.latest != nil && m.latest.Hash == hash {
-		m.logger.Info("duplicate clipboard content ignored", "source", source, "bytes", len([]byte(content)), "hash", hash, "device_id", deviceID)
+		m.logger.Debug("duplicate clipboard content ignored", "source", source, "bytes", len([]byte(content)), "hash", shortHash(hash), "device_id", deviceID)
 		return m.latest, false, nil
 	}
 	if typ == "" {
@@ -208,7 +208,7 @@ func (m *Module) accept(_ context.Context, content, typ, mime, hash, deviceID, i
 	}
 	item := &Item{ID: id, Type: typ, MimeType: mime, Content: content, Hash: hash, DeviceID: deviceID, Source: source, CreatedAt: time.Now().UTC()}
 	if source == "remote" {
-		m.logger.Info("writing remote clipboard to system clipboard", "bytes", len([]byte(content)), "hash", hash, "device_id", deviceID)
+		m.logger.Debug("writing remote clipboard to system clipboard", "bytes", len([]byte(content)), "hash", shortHash(hash), "device_id", deviceID)
 		if err := m.platform.WriteText(content); err != nil {
 			if errors.Is(err, ErrUnsupportedPlatform) {
 				return nil, false, fmt.Errorf("%w: system clipboard is unsupported on this platform", ErrClipboardUnavailable)
@@ -216,14 +216,20 @@ func (m *Module) accept(_ context.Context, content, typ, mime, hash, deviceID, i
 			return nil, false, fmt.Errorf("%w: write system clipboard: %v", ErrClipboardUnavailable, err)
 		}
 		m.suppress[hash] = time.Now().Add(2 * time.Second)
-		m.logger.Info("system clipboard updated from remote content", "bytes", len([]byte(content)), "hash", hash)
 	}
 	m.latest = item
 	if m.bus != nil {
 		m.bus.Publish(eventbus.Event{Type: eventbus.ClipboardChanged, Data: item})
 	}
-	m.logger.Info("clipboard item accepted", "source", source, "bytes", len([]byte(content)), "hash", hash, "device_id", deviceID)
+	m.logger.Info("clipboard updated", "source", source, "bytes", len([]byte(content)), "hash", shortHash(hash), "device_id", deviceID)
 	return item, true, nil
+}
+
+func shortHash(hash string) string {
+	if len(hash) > 12 {
+		return hash[:12]
+	}
+	return hash
 }
 
 func contentHash(content string) string {

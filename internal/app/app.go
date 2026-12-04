@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,14 +29,17 @@ import (
 )
 
 type App struct {
-	cfg     config.Config
-	logger  *slog.Logger
-	bus     *eventbus.Bus
-	manager *module.Manager
-	server  *server.Server
-	files   *fileModule.Module
-	native  *native.Module
-	exit    chan struct{}
+	cfg      config.Config
+	logger   *slog.Logger
+	bus      *eventbus.Bus
+	manager  *module.Manager
+	server   *server.Server
+	files    *fileModule.Module
+	settings *settingsModule.Module
+	resolver *network.Resolver
+	native   *native.Module
+	modules  []string
+	exit     chan struct{}
 }
 
 type Options struct {
@@ -66,8 +70,10 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		}
 	}
 	log := logger.New(cfg.Logging.Level, cfg.Logging.Format, nil)
+	appLog := log.With("module", "app")
 	bus := eventbus.New()
 	manager := module.NewManager()
+	enabledModules := make([]string, 0, 5)
 	var jobStore *syncstore.Store
 	if cfg.Sync.Enabled {
 		var err error
@@ -75,9 +81,10 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := manager.Register(syncModule.New(jobStore, log)); err != nil {
+		if err := manager.Register(syncModule.New(jobStore, log.With("module", "sync"))); err != nil {
 			return nil, err
 		}
+		enabledModules = append(enabledModules, "sync")
 	}
 	capabilities := []string{"system.health", "system.capabilities", "system.config.read", "device.registry", "device.pairing", "device.discovery", "device.token.rotate"}
 	if cfg.Sync.Enabled {
@@ -94,24 +101,26 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	} else {
 		capabilities = append(capabilities, "transport.http")
 	}
-	settings, err := settingsModule.New(cfg.Settings, log)
+	settings, err := settingsModule.New(cfg.Settings, log.With("module", "settings"))
 	if err != nil {
 		return nil, err
 	}
 	if err := manager.Register(settings); err != nil {
 		return nil, err
 	}
+	enabledModules = append(enabledModules, "settings")
 	addressResolver := network.NewResolver(cfg.Server.Host, nil)
 	settings.SetNetworkResolver(addressResolver, serverScheme(cfg), cfg.Server.Port)
 	var files *fileModule.Module
 	if cfg.Files.Enabled {
-		files, err = fileModule.NewWithBus(cfg.Files, bus, log)
+		files, err = fileModule.NewWithBus(cfg.Files, bus, log.With("module", "files"))
 		if err != nil {
 			return nil, err
 		}
 		if err := manager.Register(files); err != nil {
 			return nil, err
 		}
+		enabledModules = append(enabledModules, "files")
 		files.SetAutoAcceptProvider(func() bool { return settings.Store().Get().AutoAccept })
 		files.SetPublicBaseURLProvider(func() string {
 			resolution, err := addressResolver.Resolve(settings.Store().Get().LANAddress, serverScheme(cfg), cfg.Server.Port)
@@ -121,7 +130,7 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 			return resolution.BaseURL
 		})
 	}
-	devices, err := deviceModule.NewWithProtector(cfg.Device, cfg.Security, cfg.Discovery, cfg.Server.Port, capabilities, bus, jobStore, log, protection.Protector, protection.Enabled)
+	devices, err := deviceModule.NewWithProtector(cfg.Device, cfg.Security, cfg.Discovery, cfg.Server.Port, capabilities, bus, jobStore, log.With("module", "device"), protection.Protector, protection.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -129,10 +138,12 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	if err := manager.Register(devices); err != nil {
 		return nil, err
 	}
+	enabledModules = append(enabledModules, "device")
 	if cfg.Clipboard.Enabled {
-		if err := manager.Register(clipboard.New(cfg.Clipboard, cfg.Device, bus, log)); err != nil {
+		if err := manager.Register(clipboard.New(cfg.Clipboard, cfg.Device, bus, log.With("module", "clipboard"))); err != nil {
 			return nil, err
 		}
+		enabledModules = append(enabledModules, "clipboard")
 	}
 	exitRequests := make(chan struct{})
 	var exitOnce sync.Once
@@ -145,14 +156,14 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		OnExit: func() {
 			exitOnce.Do(func() { close(exitRequests) })
 		},
-	}, log)
+	}, log.With("module", "native"))
 	if err != nil {
 		return nil, err
 	}
 	if err := manager.Register(nativeModule); err != nil {
 		return nil, err
 	}
-	srv := server.NewWithTLS(cfg.Server.Address(), cfg.Server.ReadTimeout, cfg.Server.WriteTimeout, cfg.Server.IdleTimeout, log, func(mux *http.ServeMux) {
+	srv := server.NewWithTLS(cfg.Server.Address(), cfg.Server.ReadTimeout, cfg.Server.WriteTimeout, cfg.Server.IdleTimeout, log.With("module", "http"), func(mux *http.ServeMux) {
 		manager.Routes(mux)
 		web.Routes(mux)
 	}, tlsConfig)
@@ -161,7 +172,19 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	srv.SetPublicPathPrefixes("/share/", "/receive/")
 	srv.SetRuntimeInfo(server.RuntimeInfo{Version: version.Value, DeviceID: cfg.Device.ID, DeviceName: cfg.Device.Name, Capabilities: capabilities})
 	srv.SetRuntimeConfig(diagnosticConfig.Diagnostics())
-	return &App{cfg: cfg, logger: log, bus: bus, manager: manager, server: srv, files: files, native: nativeModule, exit: exitRequests}, nil
+	return &App{
+		cfg:      cfg,
+		logger:   appLog,
+		bus:      bus,
+		manager:  manager,
+		server:   srv,
+		files:    files,
+		settings: settings,
+		resolver: addressResolver,
+		native:   nativeModule,
+		modules:  enabledModules,
+		exit:     exitRequests,
+	}, nil
 }
 
 func resolveConfigCredentials(cfg config.Config, protector credentials.Protector) (config.Config, credentials.Protection, error) {
@@ -242,6 +265,33 @@ func (a *App) Shutdown(ctx context.Context) error {
 
 func (a *App) Logger() *slog.Logger    { return a.logger }
 func (a *App) EventBus() *eventbus.Bus { return a.bus }
+
+func (a *App) LogStartupSummary(appVersion string) {
+	if a == nil || a.logger == nil {
+		return
+	}
+	scheme := serverScheme(a.cfg)
+	guiURL := fmt.Sprintf("%s://127.0.0.1:%d/app/", scheme, a.cfg.Server.Port)
+	lanURL := ""
+	if a.resolver != nil && a.settings != nil {
+		if resolution, err := a.resolver.Resolve(a.settings.Store().Get().LANAddress, scheme, a.cfg.Server.Port); err == nil {
+			lanURL = resolution.BaseURL
+		}
+	}
+	attrs := []any{
+		"version", appVersion,
+		"gui", guiURL,
+	}
+	if lanURL != "" {
+		attrs = append(attrs, "lan", lanURL)
+	}
+	attrs = append(attrs,
+		"modules", strings.Join(a.modules, ","),
+		"auth", a.cfg.Security.AuthEnabled,
+		"tls", a.cfg.Server.TLSEnabled,
+	)
+	a.logger.Info("LocalBridge ready", attrs...)
+}
 
 func (a *App) ExitRequests() <-chan struct{} { return a.exit }
 

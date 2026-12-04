@@ -136,7 +136,7 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 	if err := runtime.Start(ctx); err != nil {
 		return err
 	}
-	runtime.Logger().Info("LocalBridge started", "version", version.Value)
+	runtime.Logger().Debug("LocalBridge modules started", "version", version.Value)
 	shutdown := func() error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -152,6 +152,11 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 	if err := waitForService(ctx, cfg, deps); err != nil {
 		_ = shutdownAndLog()
 		return err
+	}
+	if summarizer, ok := runtime.(interface{ LogStartupSummary(string) }); ok {
+		summarizer.LogStartupSummary(version.Value)
+	} else {
+		runtime.Logger().Info("LocalBridge ready", "version", version.Value)
 	}
 	if share {
 		reached, err := deps.share(ctx, cfg, paths, idempotencyKey)

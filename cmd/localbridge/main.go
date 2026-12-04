@@ -8,24 +8,28 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/credentials"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/diagnostics"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/logger"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/native"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/transport"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/version"
 )
 
+const defaultConfigFlagValue = "configs/config.yaml"
+
 func main() {
-	configPath := flag.String("config", "configs/config.yaml", "path to YAML configuration")
+	configPath := flag.String("config", defaultConfigFlagValue, "path to YAML configuration")
 	showVersion := flag.Bool("version", false, "print version")
 	checkConfig := flag.Bool("check-config", false, "validate configuration and print redacted effective values")
 	shareFiles := flag.Bool("share", false, "share file arguments through LocalBridge")
@@ -38,23 +42,34 @@ func main() {
 		return
 	}
 
+	configFlagProvided := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "config" {
+			configFlagProvided = true
+		}
+	})
+	executable, _ := os.Executable()
+	resolvedConfigPath := resolveConfigPath(*configPath, configFlagProvided, executable, regularFileExists)
+	cliLogger := logger.New("info", "pretty", os.Stderr).With("module", "app")
+
 	var cfg config.Config
 	var err error
 	if *checkConfig {
-		cfg, err = config.Load(*configPath)
+		cfg, err = config.Load(resolvedConfigPath)
 	} else {
-		cfg, err = config.LoadOrDefault(*configPath)
+		cfg, err = config.LoadOrDefault(resolvedConfigPath)
 	}
 	if err != nil {
-		slog.Error("failed to load configuration", "error", err)
+		cliLogger.Error("failed to load configuration", "error", err)
 		os.Exit(1)
 	}
+	cliLogger = logger.New(cfg.Logging.Level, cfg.Logging.Format, os.Stderr).With("module", "app")
 	if *credentialAction != "" {
 		code, err := runCredentialOperation(cfg, *credentialAction, *credentialName, credentials.NewPlatformProtector(), func() ([]byte, error) {
 			return readSecret(os.Stdin, os.Stderr)
 		}, os.Stdout)
 		if err != nil {
-			slog.Error("credential operation failed", "error", err)
+			cliLogger.Error("credential operation failed", "error", err)
 		}
 		if code != 0 {
 			os.Exit(code)
@@ -63,7 +78,7 @@ func main() {
 	}
 	if *supportBundle != "" {
 		if err := diagnostics.Create(*supportBundle, cfg, version.Value); err != nil {
-			slog.Error("failed to create support bundle", "error", err)
+			cliLogger.Error("failed to create support bundle", "error", err)
 			os.Exit(1)
 		}
 		fmt.Printf("LocalBridge support bundle written to %s\n", *supportBundle)
@@ -73,7 +88,7 @@ func main() {
 		encoder := json.NewEncoder(os.Stdout)
 		encoder.SetIndent("", "  ")
 		if err := encoder.Encode(cfg.Diagnostics()); err != nil {
-			slog.Error("failed to write configuration diagnostics", "error", err)
+			cliLogger.Error("failed to write configuration diagnostics", "error", err)
 			os.Exit(1)
 		}
 		return
@@ -82,17 +97,46 @@ func main() {
 	if *shareFiles {
 		paths, err = native.ValidateSharePaths(flag.Args())
 		if err != nil {
-			slog.Error("invalid share selection", "error", err)
+			cliLogger.Error("invalid share selection", "error", err)
 			os.Exit(2)
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	executable, _ := os.Executable()
-	if err := runLocalBridge(ctx, cfg, *configPath, executable, *shareFiles, paths); err != nil {
-		slog.Error("LocalBridge did not start", "error", err)
+	if err := runLocalBridge(ctx, cfg, resolvedConfigPath, executable, *shareFiles, paths); err != nil {
+		cliLogger.Error("LocalBridge did not start", "error", err)
 		os.Exit(1)
 	}
+}
+
+func resolveConfigPath(flagValue string, flagProvided bool, executable string, fileExists func(string) bool) string {
+	if flagProvided {
+		return flagValue
+	}
+	if fileExists == nil {
+		fileExists = regularFileExists
+	}
+	candidates := make([]string, 0, 3)
+	exeConfig := ""
+	if strings.TrimSpace(executable) != "" {
+		exeConfig = filepath.Join(filepath.Dir(executable), "config.yaml")
+		candidates = append(candidates, exeConfig)
+	}
+	if exeConfig == "" || !strings.EqualFold(filepath.Clean(exeConfig), "config.yaml") {
+		candidates = append(candidates, "config.yaml")
+	}
+	candidates = append(candidates, defaultConfigFlagValue)
+	for _, candidate := range candidates {
+		if fileExists(candidate) {
+			return candidate
+		}
+	}
+	return defaultConfigFlagValue
+}
+
+func regularFileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func runCredentialOperation(cfg config.Config, action, name string, protector credentials.Protector, input func() ([]byte, error), output io.Writer) (int, error) {

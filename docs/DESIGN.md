@@ -120,7 +120,7 @@
 
 ### 2.4 CLI 参数契约
 
-- `-config <path>`：指定 YAML 配置文件（默认 `configs/config.yaml`，不存在时回退内建默认值）。
+- `-config <path>`：指定 YAML 配置文件（未显式传参时依次探测 `<exe同目录>/config.yaml` → `./config.yaml` → `configs/config.yaml`，均不存在时回退内建默认值）。
 - `-version`：打印版本号并退出。
 - `-check-config`：严格校验配置并输出脱敏后的生效配置 JSON 后退出，不启动服务或 GUI。
 - `-credential-action set|delete|status -credential-name <name>`：通过隐藏终端输入或 stdin 写入/管理 DPAPI 保护的秘密（绝不通过命令行参数传密钥），操作完成后退出。
@@ -143,6 +143,7 @@
 | `clipboard` | `enabled: true`, `max_text_bytes: 1048576`, `watch_interval: 300ms` | 剪贴板文本上限与轮询周期 |
 | `files` | `enabled: true`, `share_dir: "data/shared"`, `receive_dir: "data/received"`, `max_file_bytes: 2GiB`, `max_total_bytes: 4GiB`, `max_files_per_share: 100`, `share_ttl: 24h`, `upload_ttl: 24h` | 文件分享/接收目录、单文件与总配额、有效期控制 |
 | `settings` | `store_path: "data/settings.json"` | GUI 与 Windows 原生集成偏好持久化路径 |
+| `logging` | `level: "info"`, `format: "pretty"` | 日志级别（`debug`/`info`/`warn`/`error`）与格式（`pretty`/`text`/`json`）；仓库附带 `config.dev.yaml`（`info`/`pretty`）与 `config.release.yaml`（`warn`/`text`） |
 
 ### 3.2 官方构建、测试与发布工作流
 
@@ -159,13 +160,13 @@ npm test --prefix web
 # 3. 静态检查（gofmt + go vet）
 powershell -ExecutionPolicy Bypass -File .\scripts\lint.ps1
 
-# 4. 完整构建：构建 web/ -> internal/web/static/ + Go 测试 + go vet + 构建 Windows 可执行文件（默认 dist\localbridge.exe）
+# 4. 完整构建：构建 web/ -> internal/web/static/ + Go 测试 + go vet + 构建 Windows 控制台 Dev 可执行文件（默认 dist\localbridge.exe；可加 -HideConsole 隐藏终端）
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 
-# 5. 前台运行并观察日志（自动识别仓库模式或发行包模式）
+# 5. 前台运行并观察日志（仓库模式按 config.yaml -> config.dev.yaml -> config.example.yaml 查找配置）
 powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1
 
-# 6. 构建干净发行包（内部调用 build.ps1，含白名单校验、ZIP 压缩与 .sha256 校验文件）
+# 6. 构建干净发行包（自动以 -HideConsole 无终端模式构建，打包 configs/config.release.yaml 为 config.yaml，含白名单校验、ZIP 压缩与 .sha256 校验文件）
 powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.2.0
 
 # 7. 可选：从 assets/icons/localbridge-512.png 重新生成多尺寸 ICO、Web Favicon 与多架构 .syso 图标资源

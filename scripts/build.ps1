@@ -1,6 +1,7 @@
 param(
     [string]$Output = "dist\localbridge.exe",
-    [string]$Version = "dev"
+    [string]$Version = "dev",
+    [switch]$HideConsole
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,10 +69,14 @@ try {
 
     Invoke-NativeCommand "go vet" { & go vet ./... }
 
-    $ldflags = "-s -w"
-    if (-not [string]::IsNullOrWhiteSpace($Version) -and $Version -ne "dev") {
-        $ldflags = "$ldflags -X github.com/XyUFlaW1eSs/LocalBridge/internal/version.Value=$Version"
+    $ldflagsParts = @("-s", "-w")
+    if ($HideConsole) {
+        $ldflagsParts += "-H=windowsgui"
     }
+    if (-not [string]::IsNullOrWhiteSpace($Version) -and $Version -ne "dev") {
+        $ldflagsParts += "-X github.com/XyUFlaW1eSs/LocalBridge/internal/version.Value=$Version"
+    }
+    $ldflags = $ldflagsParts -join " "
 
     Invoke-NativeCommand "go build" {
         & go build -buildvcs=false -trimpath -ldflags $ldflags -o $outputPath ./cmd/localbridge
@@ -80,4 +85,5 @@ try {
     Pop-Location
 }
 
-Write-Host "Built $outputPath"
+$subsystem = if ($HideConsole) { "windowsgui" } else { "console" }
+Write-Host "Built $outputPath ($subsystem)"
