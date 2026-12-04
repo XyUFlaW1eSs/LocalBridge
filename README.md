@@ -21,7 +21,7 @@ iPhone Shortcut <--HTTP GET--- LocalBridge on Windows <--Win32-- Windows Clipboa
   - Multi-file share sessions with 256-bit capability URLs, offline-generated PNG QR codes, HTTP `Range` downloads, and browser-safe multipart uploads (`files.share_dir`, never exposing local source paths).
   - Resumable chunked uploads from mobile browsers (`Content-Range`), configurable receive approval (`auto_accept`), and persistent grouped receive history.
 - **Windows desktop integration**:
-  - Pure-Go WebView2 native host window (falls back to system browser when WebView2 is unavailable), system tray with `minimize_to_tray`, per-user HKCU startup & Explorer context menu (`通过 Su~ 分享`) with single-instance `-share` handoff, and transfer-completion notifications.
+  - Pure-Go WebView2 native host window (falls back to system browser when WebView2 is unavailable), system tray with `minimize_to_tray`, per-user HKCU startup & Explorer context menu (`通过 LocalBridge 分享`) with single-instance `-share` handoff, and transfer-completion notifications.
 
 Runtime logs are printed to the console without logging clipboard contents, credentials, or capability tokens.
 

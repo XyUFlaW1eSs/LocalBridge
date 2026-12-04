@@ -54,6 +54,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/settings", m.handleGet)
 	mux.HandleFunc("PUT /api/v1/settings", m.handleSet)
 	mux.HandleFunc("POST /api/v1/settings/reset", m.handleReset)
+	mux.HandleFunc("PUT /api/v1/settings/runtime", m.handleApplyRuntime)
+	mux.HandleFunc("POST /api/v1/settings/runtime/reset", m.handleResetRuntime)
+	mux.HandleFunc("POST /api/v1/settings/runtime/discard", m.handleDiscardRuntime)
 }
 
 func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -67,18 +70,67 @@ func (m *Module) handleSet(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
 		return
 	}
+	value, ok := m.decodeAndValidateSettings(w, r)
+	if !ok {
+		return
+	}
+	if _, err := m.store.Set(value); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to persist settings", r)
+		return
+	}
+	writeJSON(w, http.StatusOK, m.view())
+}
+
+func (m *Module) handleApplyRuntime(w http.ResponseWriter, r *http.Request) {
+	if !m.allow(w, r) {
+		return
+	}
+	value, ok := m.decodeAndValidateSettings(w, r)
+	if !ok {
+		return
+	}
+	if _, err := m.store.Apply(value); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to apply settings", r)
+		return
+	}
+	writeJSON(w, http.StatusOK, m.view())
+}
+
+func (m *Module) handleResetRuntime(w http.ResponseWriter, r *http.Request) {
+	if !m.allow(w, r) {
+		return
+	}
+	if _, err := m.store.ApplyDefaults(); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to reset settings", r)
+		return
+	}
+	writeJSON(w, http.StatusOK, m.view())
+}
+
+func (m *Module) handleDiscardRuntime(w http.ResponseWriter, r *http.Request) {
+	if !m.allow(w, r) {
+		return
+	}
+	if _, err := m.store.Discard(); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to discard settings", r)
+		return
+	}
+	writeJSON(w, http.StatusOK, m.view())
+}
+
+func (m *Module) decodeAndValidateSettings(w http.ResponseWriter, r *http.Request) (Settings, bool) {
 	body := http.MaxBytesReader(w, r.Body, 64*1024)
 	var value Settings
 	if err := json.NewDecoder(body).Decode(&value); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid settings", r)
-		return
+		return Settings{}, false
 	}
 	value.Version = version
 	if strings.TrimSpace(value.LANAddress) != "" {
 		canonical, err := network.CanonicalAddress(value.LANAddress)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid LAN address", r)
-			return
+			return Settings{}, false
 		}
 		value.LANAddress = canonical
 	}
@@ -86,18 +138,14 @@ func (m *Module) handleSet(w http.ResponseWriter, r *http.Request) {
 		resolution, err := m.resolver.Resolve("", m.scheme, m.port)
 		if err != nil {
 			writeError(w, http.StatusServiceUnavailable, "LAN address candidates are unavailable", r)
-			return
+			return Settings{}, false
 		}
 		if !candidateContains(resolution.Candidates, value.LANAddress) {
 			writeError(w, http.StatusBadRequest, "LAN address is not a current network candidate", r)
-			return
+			return Settings{}, false
 		}
 	}
-	if _, err := m.store.Set(value); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to persist settings", r)
-		return
-	}
-	writeJSON(w, http.StatusOK, m.view())
+	return value, true
 }
 
 func (m *Module) handleReset(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +162,11 @@ func (m *Module) handleReset(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) view() SettingsView {
 	value := m.store.Get()
-	view := SettingsView{Settings: value, ConfiguredLANAddress: value.LANAddress}
+	view := SettingsView{
+		Settings:             value,
+		HasUnsavedChanges:    m.store.HasUnsavedChanges(),
+		ConfiguredLANAddress: value.LANAddress,
+	}
 	if m.resolver == nil {
 		return view
 	}

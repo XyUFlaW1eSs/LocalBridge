@@ -21,7 +21,7 @@ iPhone 快捷指令 <--HTTP GET--- Windows 上的 LocalBridge <--Win32-- Windows
   - 每次选择创建独立的分享会话（256-bit 随机能力 URL），本地生成离线 PNG 二维码，支持 HTTP `Range` 断点下载及浏览器安全 multipart 上传（落盘于受控 `files.share_dir`，不暴露本地真实路径）。
   - 手机端支持多文件顺序分片断点续传（`Content-Range`），Windows 端支持关闭 `auto_accept` 后先审批元数据再接收字节，并按次聚合接收历史。
 - **Windows 原生集成**：
-  - 纯 Go WebView2 宿主窗口（不可用时自动回退系统浏览器）、原生系统托盘与关闭最小化到托盘（`minimize_to_tray`）、当前用户 HKCU 开机自启、Explorer 右键菜单 `通过 Su~ 分享`（支持多文件单实例交接）以及完成通知提示音。
+  - 纯 Go WebView2 宿主窗口（不可用时自动回退系统浏览器）、原生系统托盘与关闭最小化到托盘（`minimize_to_tray`）、当前用户 HKCU 开机自启、Explorer 右键菜单 `通过 LocalBridge 分享`（支持多文件单实例交接）以及完成通知提示音。
 
 运行日志输出到当前控制台，不会记录剪贴板正文、认证凭据或能力 Token。
 

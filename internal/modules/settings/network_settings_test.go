@@ -102,6 +102,14 @@ func TestSettingsConfiguredAndEffectiveLANAddressSemantics(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("non-candidate address was accepted: %d %s", recorder.Code, recorder.Body.String())
 	}
+
+	runtimeInvalid := httptest.NewRequest(http.MethodPut, "/api/v1/settings/runtime", bytes.NewReader(invalidBody))
+	runtimeInvalid.RemoteAddr = "127.0.0.1:1234"
+	runtimeRecorder := httptest.NewRecorder()
+	mux.ServeHTTP(runtimeRecorder, runtimeInvalid)
+	if runtimeRecorder.Code != http.StatusBadRequest {
+		t.Fatalf("non-candidate address was accepted on runtime endpoint: %d %s", runtimeRecorder.Code, runtimeRecorder.Body.String())
+	}
 }
 
 func TestSettingsNoEligibleLANAddressIsExplicitlyRestricted(t *testing.T) {

@@ -379,4 +379,46 @@ func TestModuleStopBeforeStartDoesNotWaitForTray(t *testing.T) {
 	}
 }
 
+func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
+	store, err := settings.NewStore(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := newFakeRegistry()
+	backend := &registrySettingsBackend{registry: reg, executable: `C:\Program Files\LocalBridge\localbridge.exe`, configPath: `C:\Users\me\config.json`}
+	module := newModule(store, nil, nil, backend)
+	if err := module.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	unsaved := settings.Defaults()
+	unsaved.AutoStart = true
+	unsaved.ExplorerContextMenu = true
+	if _, err := store.Apply(unsaved); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reg.values[autoStartKey][registryValue]; !ok {
+		t.Fatal("runtime apply did not write auto-start registry value")
+	}
+	if _, ok := reg.values[explorerKey][""]; !ok {
+		t.Fatal("runtime apply did not write Explorer registry command")
+	}
+
+	if err := module.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if store.HasUnsavedChanges() {
+		t.Fatal("unsaved runtime state survived graceful shutdown")
+	}
+	if _, ok := reg.values[autoStartKey][registryValue]; ok {
+		t.Fatal("shutdown did not revert unsaved auto-start registry value")
+	}
+	if _, ok := reg.values[explorerKey]; ok {
+		t.Fatal("shutdown did not revert unsaved Explorer registry command")
+	}
+	if _, ok := reg.values[explorerMenuKey]; ok {
+		t.Fatal("shutdown did not revert unsaved Explorer menu registry key")
+	}
+}
+
 var _ backend = (*lifecycleBackend)(nil)

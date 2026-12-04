@@ -1,16 +1,19 @@
 package files
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -200,8 +203,8 @@ func TestPublicSharePageRendersAllFilesWithSafeMediaPreviewsAndFallbacks(t *test
 	if !strings.Contains(html, "photo.png") || !strings.Contains(html, "<img loading=\"lazy\"") || !strings.Contains(html, "decoding=\"async\"") {
 		t.Fatal("image preview was not rendered with lazy loading")
 	}
-	if !strings.Contains(html, "clip.mp4") || !strings.Contains(html, "<video controls preload=\"metadata\" playsinline") {
-		t.Fatal("video preview was not rendered with metadata preload and controls")
+	if !strings.Contains(html, "clip.mp4") || !strings.Contains(html, `<div class="media-preview"><video controls preload="metadata" playsinline`) {
+		t.Fatal("video preview was not rendered inside media-preview container with metadata preload and controls")
 	}
 	if !strings.Contains(html, "manual.pdf") || !strings.Contains(html, "danger.html") || !strings.Contains(html, "下载") || !strings.Contains(html, "打开") {
 		t.Fatal("open/download fallbacks are missing")
@@ -930,6 +933,13 @@ func TestReceiveHTTPRejectsTraversalAndBadRanges(t *testing.T) {
 	}
 	receiveHTML := readBody(receivePage)
 	assertDynamicPageCSP(t, receivePage, receiveHTML)
+	if !strings.Contains(receiveHTML, "*{box-sizing:border-box}") {
+		t.Fatal("receive page is missing box-sizing:border-box layout rule")
+	}
+	expectedBase := fmt.Sprintf("const base=%q;", "/receive/"+receiver.Token)
+	if !strings.Contains(receiveHTML, expectedBase) || strings.Contains(receiveHTML, `\"/receive/`) {
+		t.Fatalf("receive page base JS literal is malformed: want %s", expectedBase)
+	}
 	if !strings.Contains(receiveHTML, "Idempotency-Key") || !strings.Contains(receiveHTML, "session_id") || !strings.Contains(receiveHTML, "sessionBatch") || !strings.Contains(receiveHTML, "await sendFile(file,batch.id)") || strings.Contains(receiveHTML, "await file.arrayBuffer()") {
 		t.Fatal("receive page does not expose resumable upload behavior without whole-file hashing")
 	}
@@ -1835,6 +1845,111 @@ func browserShareRequest(t *testing.T, name string, content []byte, idempotencyK
 	return request
 }
 
+func TestReceivePageRenderedBaseUploadsThroughFullMux(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := NewWithStore(store, nil)
+	mux := http.NewServeMux()
+	module.Routes(mux)
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	})
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pageRequest := httptest.NewRequest(http.MethodGet, "/receive/"+receiver.Token, nil)
+	pageResponse := httptest.NewRecorder()
+	mux.ServeHTTP(pageResponse, pageRequest)
+	if pageResponse.Code != http.StatusOK {
+		t.Fatalf("receive page status=%d body=%s", pageResponse.Code, pageResponse.Body.String())
+	}
+	html := pageResponse.Body.String()
+	const prefix = "const base="
+	start := strings.Index(html, prefix)
+	if start < 0 {
+		t.Fatalf("receive page did not render %q", prefix)
+	}
+	rest := html[start+len(prefix):]
+	end := strings.IndexByte(rest, ';')
+	if end <= 0 {
+		t.Fatalf("receive page base declaration missing terminator: %q", rest)
+	}
+	rawBaseLiteral := strings.TrimSpace(rest[:end])
+	var decodedBase string
+	if err := json.Unmarshal([]byte(rawBaseLiteral), &decodedBase); err != nil {
+		t.Fatalf("decode rendered base literal %q: %v", rawBaseLiteral, err)
+	}
+
+	pageURL, err := url.Parse("http://192.168.1.10:38899/receive/" + receiver.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createURL, err := pageURL.Parse(decodedBase + "/uploads")
+	if err != nil {
+		t.Fatal(err)
+	}
+	createBody := `{"name":"photo.jpg","size":9,"session_id":"lb-session-0123456789abcdef0123456789abcdef"}`
+	createRequest := httptest.NewRequest(http.MethodPost, createURL.RequestURI(), strings.NewReader(createBody))
+	createRequest.Header.Set("Content-Type", "application/json")
+	createRequest.Header.Set("Idempotency-Key", "lb-fallback128-0123456789abcdef0123456789abcdef")
+	createResponse := httptest.NewRecorder()
+	mux.ServeHTTP(createResponse, createRequest)
+	if createResponse.Code != http.StatusCreated {
+		t.Fatalf("create upload via rendered base %q (resolved %q) status=%d body=%s", decodedBase, createURL.RequestURI(), createResponse.Code, createResponse.Body.String())
+	}
+	if decodedBase != "/receive/"+receiver.Token {
+		t.Fatalf("rendered base=%q want %q", decodedBase, "/receive/"+receiver.Token)
+	}
+
+	var upload Upload
+	if err := json.Unmarshal(createResponse.Body.Bytes(), &upload); err != nil {
+		t.Fatal(err)
+	}
+	uploadURL, err := pageURL.Parse(decodedBase + "/uploads/" + upload.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	getRequest := httptest.NewRequest(http.MethodGet, uploadURL.RequestURI(), nil)
+	getResponse := httptest.NewRecorder()
+	mux.ServeHTTP(getResponse, getRequest)
+	if getResponse.Code != http.StatusOK {
+		t.Fatalf("get upload status=%d body=%s", getResponse.Code, getResponse.Body.String())
+	}
+
+	putRequest := httptest.NewRequest(http.MethodPut, uploadURL.RequestURI(), strings.NewReader("imagebits"))
+	putRequest.Header.Set("Content-Range", "bytes 0-8/9")
+	putResponse := httptest.NewRecorder()
+	mux.ServeHTTP(putResponse, putRequest)
+	if putResponse.Code != http.StatusCreated {
+		t.Fatalf("upload chunk status=%d body=%s", putResponse.Code, putResponse.Body.String())
+	}
+	var done Upload
+	if err := json.Unmarshal(putResponse.Body.Bytes(), &done); err != nil {
+		t.Fatal(err)
+	}
+	if done.Status != uploadStatusDone || done.ReceivedBytes != 9 {
+		t.Fatalf("unexpected completed upload state: %#v", done)
+	}
+
+	receives := store.ListReceives()
+	if len(receives) != 1 || receives[0].UploadID != upload.ID {
+		t.Fatalf("expected 1 receive record for upload %s, got %#v", upload.ID, receives)
+	}
+	saved, err := os.ReadFile(receives[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved) != "imagebits" {
+		t.Fatalf("saved file content=%q want %q", string(saved), "imagebits")
+	}
+}
+
 type downloadTestResponseWriter struct {
 	header http.Header
 	status int
@@ -1904,3 +2019,535 @@ func assertDynamicPageCSP(t *testing.T, response *http.Response, html string) {
 }
 
 func readBody(response *http.Response) string { return string(readBytes(response)) }
+
+func readSSEEvent(t *testing.T, reader *bufio.Reader) (string, string) {
+	t.Helper()
+	var eventName, dataLine string
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE line: %v", err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if eventName != "" || dataLine != "" {
+				return eventName, dataLine
+			}
+			continue
+		}
+		if strings.HasPrefix(line, ":") {
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		} else if strings.HasPrefix(line, "data:") {
+			dataLine = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		}
+	}
+}
+
+func TestFileEventsManagementAccessAndSSEStream(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoAccept := true
+	module := NewWithStore(store, nil)
+	module.SetAutoAcceptProvider(func() bool { return autoAccept })
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	deniedReq := httptest.NewRequest(http.MethodGet, "/api/v1/files/events", nil)
+	deniedReq.RemoteAddr = "192.168.1.50:54321"
+	deniedRes := httptest.NewRecorder()
+	mux.ServeHTTP(deniedRes, deniedReq)
+	if deniedRes.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback events request status=%d want=403", deniedRes.Code)
+	}
+
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.WriteTimeout = 80 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	eventsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/files/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventsRes, err := http.DefaultClient.Do(eventsReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eventsRes.Body.Close()
+
+	if eventsRes.StatusCode != http.StatusOK {
+		t.Fatalf("events status=%d want=200", eventsRes.StatusCode)
+	}
+	if ct := eventsRes.Header.Get("Content-Type"); ct != "text/event-stream; charset=utf-8" {
+		t.Fatalf("events Content-Type=%q", ct)
+	}
+	if cc := eventsRes.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("events Cache-Control=%q", cc)
+	}
+	if xb := eventsRes.Header.Get("X-Accel-Buffering"); xb != "no" {
+		t.Fatalf("events X-Accel-Buffering=%q", xb)
+	}
+
+	reader := bufio.NewReader(eventsRes.Body)
+	firstLine, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read initial SSE comment: %v", err)
+	}
+	if strings.TrimSpace(firstLine) != ": connected" {
+		t.Fatalf("unexpected initial SSE line: %q", firstLine)
+	}
+	blankLine, err := reader.ReadString('\n')
+	if err != nil || strings.TrimSpace(blankLine) != "" {
+		t.Fatalf("expected blank line after SSE comment, got %q err=%v", blankLine, err)
+	}
+
+	// Exceed server WriteTimeout to verify SetWriteDeadline(time.Time{}) keeps the SSE stream alive.
+	time.Sleep(120 * time.Millisecond)
+
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	createBody, _ := json.Marshal(map[string]any{"name": "live.bin", "size": 10, "session_id": "sse-session"})
+	createRes, err := http.Post(srv.URL+"/receive/"+receiver.Token+"/uploads", "application/json", bytes.NewReader(createBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if createRes.StatusCode != http.StatusCreated {
+		t.Fatalf("create upload status=%d body=%s", createRes.StatusCode, readBody(createRes))
+	}
+	var upload Upload
+	if err := json.Unmarshal(readBytes(createRes), &upload); err != nil {
+		t.Fatal(err)
+	}
+
+	ev, data := readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_created"`) {
+		t.Fatalf("expected upload_created SSE event, got event=%q data=%q", ev, data)
+	}
+
+	chunk1Req, _ := http.NewRequest(http.MethodPut, srv.URL+"/receive/"+receiver.Token+"/uploads/"+upload.ID, strings.NewReader("hello"))
+	chunk1Req.Header.Set("Content-Range", "bytes 0-4/10")
+	chunk1Res, err := http.DefaultClient.Do(chunk1Req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = chunk1Res.Body.Close()
+	if chunk1Res.StatusCode != http.StatusOK {
+		t.Fatalf("chunk1 status=%d", chunk1Res.StatusCode)
+	}
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_progress"`) {
+		t.Fatalf("expected upload_progress SSE event, got event=%q data=%q", ev, data)
+	}
+
+	chunk2Req, _ := http.NewRequest(http.MethodPut, srv.URL+"/receive/"+receiver.Token+"/uploads/"+upload.ID, strings.NewReader("world"))
+	chunk2Req.Header.Set("Content-Range", "bytes 5-9/10")
+	chunk2Res, err := http.DefaultClient.Do(chunk2Req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = chunk2Res.Body.Close()
+	if chunk2Res.StatusCode != http.StatusCreated {
+		t.Fatalf("chunk2 status=%d", chunk2Res.StatusCode)
+	}
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_completed"`) {
+		t.Fatalf("expected upload_completed SSE event, got event=%q data=%q", ev, data)
+	}
+
+	autoAccept = false
+	pendingCreate, _ := json.Marshal(map[string]any{"name": "ask.bin", "size": 3, "session_id": "sse-session"})
+	pendingRes, err := http.Post(srv.URL+"/receive/"+receiver.Token+"/uploads", "application/json", bytes.NewReader(pendingCreate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pendingUpload Upload
+	if err := json.Unmarshal(readBytes(pendingRes), &pendingUpload); err != nil {
+		t.Fatal(err)
+	}
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_created"`) {
+		t.Fatalf("expected upload_created for pending upload, got event=%q data=%q", ev, data)
+	}
+
+	approveRes, err := http.Post(srv.URL+"/api/v1/files/uploads/"+pendingUpload.ID+"/approve", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = approveRes.Body.Close()
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_approved"`) {
+		t.Fatalf("expected upload_approved SSE event, got event=%q data=%q", ev, data)
+	}
+
+	pending2Res, err := http.Post(srv.URL+"/receive/"+receiver.Token+"/uploads", "application/json", bytes.NewReader(pendingCreate))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending2 Upload
+	if err := json.Unmarshal(readBytes(pending2Res), &pending2); err != nil {
+		t.Fatal(err)
+	}
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_created"`) {
+		t.Fatalf("expected upload_created for second pending upload, got event=%q data=%q", ev, data)
+	}
+
+	rejectRes, err := http.Post(srv.URL+"/api/v1/files/uploads/"+pending2.ID+"/reject", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rejectRes.Body.Close()
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"upload_rejected"`) {
+		t.Fatalf("expected upload_rejected SSE event, got event=%q data=%q", ev, data)
+	}
+
+	receives := store.ListReceives()
+	if len(receives) != 1 {
+		t.Fatalf("expected 1 receive record, got %d", len(receives))
+	}
+	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/v1/files/receives/"+receives[0].ID, nil)
+	delRes, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = delRes.Body.Close()
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"receive_deleted"`) {
+		t.Fatalf("expected receive_deleted SSE event, got event=%q data=%q", ev, data)
+	}
+
+	clearReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/v1/files/receives", nil)
+	clearRes, err := http.DefaultClient.Do(clearReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = clearRes.Body.Close()
+	ev, data = readSSEEvent(t, reader)
+	if ev != "receives" || !strings.Contains(data, `"receives_cleared"`) {
+		t.Fatalf("expected receives_cleared SSE event, got event=%q data=%q", ev, data)
+	}
+}
+
+func TestReceiveExactFilenamesAllTypesAndWindowsSafeMapping(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		senderName string
+		diskName   string
+		content    string
+	}{
+		{senderName: "photo.jpg", diskName: "photo.jpg", content: "jpeg-data"},
+		{senderName: "clip.mp4", diskName: "clip.mp4", content: "mp4-data"},
+		{senderName: "文档 2026.pdf", diskName: "文档 2026.pdf", content: "pdf-unicode"},
+		{senderName: "archive.tar.gz", diskName: "archive.tar.gz", content: "tarball"},
+		{senderName: "README", diskName: "README", content: "no-ext"},
+		{senderName: ".gitignore", diskName: ".gitignore", content: "dotfile"},
+		{senderName: "photo:1.jpg", diskName: "photo_1.jpg", content: "colon-sanitized"},
+		{senderName: "trailing.txt.", diskName: "trailing.txt", content: "trailing-dot"},
+		{senderName: "CON.txt", diskName: "_CON.txt", content: "reserved-con"},
+		{senderName: "nul", diskName: "_nul", content: "reserved-nul"},
+	}
+
+	for i, tc := range cases {
+		upload, err := store.CreateUpload(receiver.Token, tc.senderName, int64(len(tc.content)), "", fmt.Sprintf("type-%d", i), time.Now().UTC())
+		if err != nil {
+			t.Fatalf("create upload %q: %v", tc.senderName, err)
+		}
+		done, err := store.Upload(upload.ID, receiver.Token, 0, int64(len(tc.content)), []byte(tc.content), time.Now().UTC())
+		if err != nil || done.Status != uploadStatusDone {
+			t.Fatalf("upload %q failed: done=%#v err=%v", tc.senderName, done, err)
+		}
+		expectedPath := filepath.Join(cfg.ReceiveDir, tc.diskName)
+		data, err := os.ReadFile(expectedPath)
+		if err != nil {
+			t.Fatalf("expected file at %q: %v", expectedPath, err)
+		}
+		if string(data) != tc.content {
+			t.Fatalf("content mismatch at %q: got=%q want=%q", expectedPath, string(data), tc.content)
+		}
+	}
+
+	// Verify record metadata and restart persistence.
+	reloaded, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := reloaded.ListReceives()
+	if len(records) != len(cases) {
+		t.Fatalf("reloaded receive count=%d want=%d", len(records), len(cases))
+	}
+	byName := make(map[string]ReceiveRecord, len(records))
+	for _, r := range records {
+		byName[r.Name] = r
+	}
+	for _, tc := range cases {
+		rec, ok := byName[tc.senderName]
+		if !ok {
+			t.Fatalf("missing reloaded record for %q", tc.senderName)
+		}
+		wantPath := filepath.Join(cfg.ReceiveDir, tc.diskName)
+		if rec.Path != wantPath {
+			t.Fatalf("record %q path=%q want=%q", tc.senderName, rec.Path, wantPath)
+		}
+	}
+
+	// Also verify legacy id-base file migration when Path is empty in stored JSON.
+	legacyUpload, err := reloaded.CreateUpload(receiver.Token, "oldstyle.dat", 6, "", "legacy-id-prefix", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.Upload(legacyUpload.ID, receiver.Token, 0, 6, []byte("legacy"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	newStylePath := filepath.Join(cfg.ReceiveDir, "oldstyle.dat")
+	oldStylePath := reloaded.legacyFinalPath(legacyUpload.ID, legacyUpload.Name)
+	if err := os.Rename(newStylePath, oldStylePath); err != nil {
+		t.Fatal(err)
+	}
+	rawState, err := os.ReadFile(cfg.StorePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state fileState
+	if err := json.Unmarshal(rawState, &state); err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Receives {
+		if state.Receives[i].UploadID == legacyUpload.ID {
+			state.Receives[i].Path = ""
+		}
+	}
+	updatedState, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.StorePath, updatedState, 0600); err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundLegacy ReceiveRecord
+	for _, r := range migrated.ListReceives() {
+		if r.UploadID == legacyUpload.ID {
+			foundLegacy = r
+			break
+		}
+	}
+	if foundLegacy.Path != oldStylePath {
+		t.Fatalf("legacy id-prefixed file path=%q want=%q", foundLegacy.Path, oldStylePath)
+	}
+}
+
+func TestReceiveDuplicateFilenameCollisionDisambiguation(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	uploads := []struct {
+		name     string
+		content  string
+		wantDisk string
+	}{
+		{name: "photo.jpg", content: "photo-v1", wantDisk: "photo.jpg"},
+		{name: "photo.jpg", content: "photo-v2", wantDisk: "photo (1).jpg"},
+		{name: "photo.jpg", content: "photo-v3", wantDisk: "photo (2).jpg"},
+		{name: ".gitignore", content: "ignore-1", wantDisk: ".gitignore"},
+		{name: ".gitignore", content: "ignore-2", wantDisk: ".gitignore (1)"},
+		{name: "README", content: "readme-1", wantDisk: "README"},
+		{name: "README", content: "readme-2", wantDisk: "README (1)"},
+	}
+
+	for i, item := range uploads {
+		u, err := store.CreateUpload(receiver.Token, item.name, int64(len(item.content)), "", fmt.Sprintf("dup-%d", i), time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Upload(u.ID, receiver.Token, 0, int64(len(item.content)), []byte(item.content), time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, item := range uploads {
+		got, err := os.ReadFile(filepath.Join(cfg.ReceiveDir, item.wantDisk))
+		if err != nil {
+			t.Fatalf("read %q: %v", item.wantDisk, err)
+		}
+		if string(got) != item.content {
+			t.Fatalf("file %q content=%q want=%q (existing file overwritten?)", item.wantDisk, string(got), item.content)
+		}
+	}
+
+	reloaded, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records := reloaded.ListReceives()
+	if len(records) != len(uploads) {
+		t.Fatalf("reloaded records=%d want=%d", len(records), len(uploads))
+	}
+	paths := make(map[string]bool, len(records))
+	for _, r := range records {
+		paths[filepath.Base(r.Path)] = true
+	}
+	for _, item := range uploads {
+		if !paths[item.wantDisk] {
+			t.Fatalf("reloaded records missing disambiguated path %q: %#v", item.wantDisk, records)
+		}
+	}
+
+	// Clearing records without deleting files, then re-uploading photo.jpg must not overwrite photo.jpg.
+	if err := reloaded.ClearReceives(); err != nil {
+		t.Fatal(err)
+	}
+	u4, err := reloaded.CreateUpload(receiver.Token, "photo.jpg", 8, "", "dup-after-clear", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.Upload(u4.ID, receiver.Token, 0, 8, []byte("photo-v4"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(cfg.ReceiveDir, "photo.jpg")); err != nil || string(got) != "photo-v1" {
+		t.Fatalf("original photo.jpg altered after clear+reupload: got=%q err=%v", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(cfg.ReceiveDir, "photo (3).jpg")); err != nil || string(got) != "photo-v4" {
+		t.Fatalf("re-uploaded file not saved as photo (3).jpg: got=%q err=%v", string(got), err)
+	}
+}
+
+func TestClearReceivesHTTPAndPreservesFiles(t *testing.T) {
+	cfg := testConfig(t)
+	store, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoAccept := true
+	module := NewWithStore(store, nil)
+	module.SetAutoAcceptProvider(func() bool { return autoAccept })
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	deniedReq := httptest.NewRequest(http.MethodDelete, "/api/v1/files/receives", nil)
+	deniedReq.RemoteAddr = "192.168.1.50:54321"
+	deniedRes := httptest.NewRecorder()
+	mux.ServeHTTP(deniedRes, deniedReq)
+	if deniedRes.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback clear receives status=%d want=403", deniedRes.Code)
+	}
+
+	receiver, err := store.CreateReceiver(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Completed uploads
+	u1, err := store.CreateUpload(receiver.Token, "done.txt", 15, "", "clear-done-1", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Upload(u1.ID, receiver.Token, 0, 15, []byte("keep me on disk"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	u2, err := store.CreateUpload(receiver.Token, "中文 文件.pdf", 9, "", "clear-done-2", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Upload(u2.ID, receiver.Token, 0, 9, []byte("pdf bytes"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Active partial upload
+	uPartial, err := store.CreateUpload(receiver.Token, "partial.bin", 10, "", "clear-partial", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Upload(uPartial.ID, receiver.Token, 0, 10, []byte("1234"), time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Failed upload (hash mismatch)
+	badHash := strings.Repeat("0", 64)
+	uFailed, err := store.CreateUpload(receiver.Token, "failed.bin", 4, badHash, "clear-failed", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Upload(uFailed.ID, receiver.Token, 0, 4, []byte("oops"), time.Now().UTC()); err == nil {
+		t.Fatal("expected sha256 mismatch failure")
+	}
+
+	// 4. Pending upload
+	autoAccept = false
+	if _, _, err := store.CreateUploadWithApproval(receiver.Token, "pending.bin", 5, "", "clear-pending", false, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+
+	clearReq := httptest.NewRequest(http.MethodDelete, "/api/v1/files/receives", nil)
+	clearReq.RemoteAddr = "127.0.0.1:54321"
+	clearRes := httptest.NewRecorder()
+	mux.ServeHTTP(clearRes, clearReq)
+	if clearRes.Code != http.StatusNoContent {
+		t.Fatalf("clear receives status=%d body=%s", clearRes.Code, clearRes.Body.String())
+	}
+
+	if got := store.ListReceives(); len(got) != 0 {
+		t.Fatalf("expected empty receives after clear, got %#v", got)
+	}
+	if got := store.ListUploads(); len(got) != 0 {
+		t.Fatalf("expected empty uploads after clear, got %#v", got)
+	}
+
+	// Verify completed files are still on disk with exact content.
+	if data, err := os.ReadFile(filepath.Join(cfg.ReceiveDir, "done.txt")); err != nil || string(data) != "keep me on disk" {
+		t.Fatalf("done.txt lost or altered after clear: data=%q err=%v", string(data), err)
+	}
+	if data, err := os.ReadFile(filepath.Join(cfg.ReceiveDir, "中文 文件.pdf")); err != nil || string(data) != "pdf bytes" {
+		t.Fatalf("中文 文件.pdf lost or altered after clear: data=%q err=%v", string(data), err)
+	}
+
+	// Verify unfinished .part temp files were removed.
+	if _, err := os.Stat(store.partPath(uPartial.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial .part file still exists: err=%v", err)
+	}
+	if _, err := os.Stat(store.partPath(uFailed.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed .part file still exists: err=%v", err)
+	}
+
+	// Verify cleared state persists across store reload and files remain on disk.
+	reloaded, err := NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.ListReceives()) != 0 || len(reloaded.ListUploads()) != 0 {
+		t.Fatalf("cleared state did not persist across restart: receives=%#v uploads=%#v", reloaded.ListReceives(), reloaded.ListUploads())
+	}
+	if data, err := os.ReadFile(filepath.Join(cfg.ReceiveDir, "done.txt")); err != nil || string(data) != "keep me on disk" {
+		t.Fatalf("done.txt missing after reload: data=%q err=%v", string(data), err)
+	}
+}

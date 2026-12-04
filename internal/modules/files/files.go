@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash"
 	"html/template"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
@@ -33,6 +35,9 @@ type Module struct {
 	bus                   *eventbus.Bus
 	autoAcceptProvider    func() bool
 	publicBaseURLProvider func() string
+
+	eventsMu    sync.Mutex
+	subscribers map[chan string]struct{}
 }
 
 type createShareRequest struct {
@@ -123,7 +128,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/files/receivers/active", m.handleActiveReceiver)
 	mux.HandleFunc("GET /api/v1/files/receivers/active/qr", m.handleReceiverQR)
 	mux.HandleFunc("GET /api/v1/files/receivers/active/qr.png", m.handleReceiverQRImage)
+	mux.HandleFunc("GET /api/v1/files/events", m.handleEvents)
 	mux.HandleFunc("GET /api/v1/files/receives", m.handleListReceives)
+	mux.HandleFunc("DELETE /api/v1/files/receives", m.handleClearReceives)
 	mux.HandleFunc("DELETE /api/v1/files/receives/{id}", m.handleDeleteReceive)
 	mux.HandleFunc("POST /api/v1/files/uploads/{uploadID}/approve", m.handleApproveUpload)
 	mux.HandleFunc("POST /api/v1/files/uploads/{uploadID}/reject", m.handleRejectUpload)
@@ -459,11 +466,107 @@ func (m *Module) handleReceiverQRImage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+const fileEventsKeepaliveInterval = 15 * time.Second
+
+type fileEvent struct {
+	Kind string `json:"kind"`
+}
+
+func (m *Module) subscribeFileEvents() (chan string, func()) {
+	ch := make(chan string, 16)
+	m.eventsMu.Lock()
+	if m.subscribers == nil {
+		m.subscribers = make(map[chan string]struct{})
+	}
+	m.subscribers[ch] = struct{}{}
+	m.eventsMu.Unlock()
+	return ch, func() {
+		m.eventsMu.Lock()
+		delete(m.subscribers, ch)
+		close(ch)
+		m.eventsMu.Unlock()
+	}
+}
+
+func (m *Module) notifyFileEvent(kind string) {
+	if m == nil {
+		return
+	}
+	m.eventsMu.Lock()
+	for ch := range m.subscribers {
+		select {
+		case ch <- kind:
+		default:
+		}
+	}
+	m.eventsMu.Unlock()
+}
+
+func (m *Module) handleEvents(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	ch, unsubscribe := m.subscribeFileEvents()
+	defer unsubscribe()
+
+	if _, err := io.WriteString(w, ": connected\n\n"); err != nil {
+		return
+	}
+	_ = rc.Flush()
+
+	ticker := time.NewTicker(fileEventsKeepaliveInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case kind, ok := <-ch:
+			if !ok {
+				return
+			}
+			payload, err := json.Marshal(fileEvent{Kind: kind})
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: receives\ndata: %s\n\n", payload); err != nil {
+				return
+			}
+			_ = rc.Flush()
+		case <-ticker.C:
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			_ = rc.Flush()
+		}
+	}
+}
+
 func (m *Module) handleListReceives(w http.ResponseWriter, r *http.Request) {
 	if !m.allowManagement(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"receives": m.store.ListReceives(), "uploads": m.store.ListUploads()})
+}
+
+func (m *Module) handleClearReceives(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	if err := m.store.ClearReceives(); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to clear receive records", requestID(r))
+		return
+	}
+	m.notifyFileEvent("receives_cleared")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (m *Module) handleDeleteReceive(w http.ResponseWriter, r *http.Request) {
@@ -474,6 +577,7 @@ func (m *Module) handleDeleteReceive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "received file not found", requestID(r))
 		return
 	}
+	m.notifyFileEvent("receive_deleted")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -584,7 +688,7 @@ func (m *Module) handlePublicReceiver(w http.ResponseWriter, r *http.Request) {
 	if err := receiverPage.Execute(w, struct {
 		Base  string
 		Nonce string
-	}{Base: "/receive/" + r.PathValue("token"), Nonce: nonce}); err != nil {
+	}{Base: "/receive/" + receiver.Token, Nonce: nonce}); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to render receive page", requestID(r))
 	}
 }
@@ -629,6 +733,9 @@ func (m *Module) handleCreateUpload(w http.ResponseWriter, r *http.Request) {
 			"size":      upload.Size,
 		}})
 	}
+	if created {
+		m.notifyFileEvent("upload_created")
+	}
 	status := http.StatusCreated
 	if upload.Status == uploadStatusPending {
 		status = http.StatusAccepted
@@ -640,8 +747,12 @@ func (m *Module) handleApproveUpload(w http.ResponseWriter, r *http.Request) {
 	if !m.allowManagement(w, r) {
 		return
 	}
-	upload, err := m.store.ApproveUpload(strings.TrimSpace(r.PathValue("uploadID")), time.Now().UTC())
+	uploadID := strings.TrimSpace(r.PathValue("uploadID"))
+	upload, err := m.store.ApproveUpload(uploadID, time.Now().UTC())
 	if err != nil {
+		if current, ok := m.store.GetUpload(uploadID); ok && current.Status == uploadStatusFailed {
+			m.notifyFileEvent("upload_failed")
+		}
 		status := http.StatusConflict
 		if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
@@ -649,6 +760,7 @@ func (m *Module) handleApproveUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error(), requestID(r))
 		return
 	}
+	m.notifyFileEvent("upload_approved")
 	writeJSON(w, http.StatusOK, upload)
 }
 
@@ -665,6 +777,7 @@ func (m *Module) handleRejectUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error(), requestID(r))
 		return
 	}
+	m.notifyFileEvent("upload_rejected")
 	writeJSON(w, http.StatusOK, upload)
 }
 
@@ -705,6 +818,9 @@ func (m *Module) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := m.store.Upload(uploadID, strings.TrimSpace(r.PathValue("token")), start, total, body, time.Now().UTC())
 	if err != nil {
+		if updated, exists := m.store.GetUpload(uploadID); exists && updated.Status == uploadStatusFailed && previous.Status != uploadStatusFailed {
+			m.notifyFileEvent("upload_failed")
+		}
 		status := http.StatusConflict
 		if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
@@ -716,14 +832,20 @@ func (m *Module) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if result.Status == uploadStatusDone {
-		if previous.Status != uploadStatusDone && m.bus != nil {
-			m.bus.Publish(eventbus.Event{Type: eventbus.FileReceived, Data: map[string]any{
-				"upload_id": result.ID,
-				"size":      result.Size,
-			}})
+		if previous.Status != uploadStatusDone {
+			if m.bus != nil {
+				m.bus.Publish(eventbus.Event{Type: eventbus.FileReceived, Data: map[string]any{
+					"upload_id": result.ID,
+					"size":      result.Size,
+				}})
+			}
+			m.notifyFileEvent("upload_completed")
 		}
 		writeJSON(w, http.StatusCreated, result)
 		return
+	}
+	if result.ReceivedBytes != previous.ReceivedBytes {
+		m.notifyFileEvent("upload_progress")
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -959,11 +1081,11 @@ var sharePage = template.Must(template.New("share").Funcs(template.FuncMap{
 	"inlineMIME": safeInlineMIME,
 	"fileURL":    fileURL,
 }).Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge share</title><style nonce="{{.Nonce}}">body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}.files{list-style:none;padding:0;margin:20px 0}.file-card{margin:14px 0;padding:16px;border:1px solid #dbe4e7;border-radius:14px;background:#fff}.file-name{display:block;overflow-wrap:anywhere}.media-preview{display:block;margin:14px 0}.media-preview img,.media-preview video{display:block;max-width:100%;max-height:52vh;border-radius:10px;background:#edf1f3}video{width:100%}.meta{color:#5f6b76;font-size:14px;overflow-wrap:anywhere}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}.actions a,.actions button{font:inherit;color:#0a66c2;word-break:break-word}.actions button{border:0;background:transparent;padding:0;cursor:pointer}.share-status{min-height:1.4em;color:#8a4b12;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Shared files · {{len .Share.Files}}</p><ul class="files">{{range .Share.Files}}<li class="file-card"><strong class="file-name">{{.Name}}</strong><div class="meta">{{.Size}} bytes · {{.MIMEType}}</div>{{if imageMIME .MIMEType}}<a class="media-preview" target="_blank" rel="noopener" href="{{fileURL $.Base .ID true}}"><img loading="lazy" decoding="async" src="{{fileURL $.Base .ID true}}" alt="{{.Name}}"></a>{{end}}{{if videoMIME .MIMEType}}<video controls preload="metadata" playsinline src="{{fileURL $.Base .ID true}}"></video>{{end}}<div class="actions"><a target="_blank" rel="noopener" href="{{if inlineMIME .MIMEType}}{{fileURL $.Base .ID true}}{{else}}{{fileURL $.Base .ID false}}{{end}}">打开</a><a download href="{{fileURL $.Base .ID false}}">下载</a><button type="button" data-share data-url="{{fileURL $.Base .ID false}}" data-name="{{.Name}}" hidden>系统分享</button></div></li>{{end}}</ul><p id="share-status" class="share-status" aria-live="polite"></p><p class="meta">Expires {{.Share.ExpiresAt}}</p><script nonce="{{.Nonce}}">(function(){const status=document.querySelector('#share-status');const buttons=document.querySelectorAll('[data-share]');const supported=window.isSecureContext===true&&typeof navigator.share==='function';buttons.forEach(button=>{button.hidden=!supported;button.addEventListener('click',async()=>{const url=new URL(button.dataset.url,document.baseURI).href;try{if(typeof navigator.canShare==='function'&&!navigator.canShare({url}))throw new Error('This URL cannot be shared here.');await navigator.share({title:button.dataset.name,url});}catch(error){if(error&&error.name==='AbortError')return;status.textContent='系统分享不可用，请使用打开或下载。';}})});})();</script></main></body></html>`))
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge share</title><style nonce="{{.Nonce}}">body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}.files{list-style:none;padding:0;margin:20px 0}.file-card{margin:14px 0;padding:16px;border:1px solid #dbe4e7;border-radius:14px;background:#fff}.file-name{display:block;overflow-wrap:anywhere}.media-preview{display:block;margin:14px 0}.media-preview img,.media-preview video{display:block;max-width:100%;max-height:52vh;border-radius:10px;background:#edf1f3}video{width:100%}.meta{color:#5f6b76;font-size:14px;overflow-wrap:anywhere}.actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:14px}.actions a,.actions button{font:inherit;color:#0a66c2;word-break:break-word}.actions button{border:0;background:transparent;padding:0;cursor:pointer}.share-status{min-height:1.4em;color:#8a4b12;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Shared files · {{len .Share.Files}}</p><ul class="files">{{range .Share.Files}}<li class="file-card"><strong class="file-name">{{.Name}}</strong><div class="meta">{{.Size}} bytes · {{.MIMEType}}</div>{{if imageMIME .MIMEType}}<a class="media-preview" target="_blank" rel="noopener" href="{{fileURL $.Base .ID true}}"><img loading="lazy" decoding="async" src="{{fileURL $.Base .ID true}}" alt="{{.Name}}"></a>{{end}}{{if videoMIME .MIMEType}}<div class="media-preview"><video controls preload="metadata" playsinline src="{{fileURL $.Base .ID true}}"></video></div>{{end}}<div class="actions"><a target="_blank" rel="noopener" href="{{if inlineMIME .MIMEType}}{{fileURL $.Base .ID true}}{{else}}{{fileURL $.Base .ID false}}{{end}}">打开</a><a download href="{{fileURL $.Base .ID false}}">下载</a><button type="button" data-share data-url="{{fileURL $.Base .ID false}}" data-name="{{.Name}}" hidden>系统分享</button></div></li>{{end}}</ul><p id="share-status" class="share-status" aria-live="polite"></p><p class="meta">Expires {{.Share.ExpiresAt}}</p><script nonce="{{.Nonce}}">(function(){const status=document.querySelector('#share-status');const buttons=document.querySelectorAll('[data-share]');const supported=window.isSecureContext===true&&typeof navigator.share==='function';buttons.forEach(button=>{button.hidden=!supported;button.addEventListener('click',async()=>{const url=new URL(button.dataset.url,document.baseURI).href;try{if(typeof navigator.canShare==='function'&&!navigator.canShare({url}))throw new Error('This URL cannot be shared here.');await navigator.share({title:button.dataset.name,url});}catch(error){if(error&&error.name==='AbortError')return;status.textContent='系统分享不可用，请使用打开或下载。';}})});})();</script></main></body></html>`))
 
 var receiverPage = template.Must(template.New("receiver").Parse(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge receive</title><style nonce="{{.Nonce}}">body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}input,button{font:inherit;padding:10px;margin:8px 0;width:100%}progress{width:100%;height:20px}.meta{color:#5f6b76;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Select files to send to this Windows device.</p><input id="files" type="file" multiple><button id="send">Send files</button><p id="status" class="meta"></p><progress id="progress" value="0" max="1" hidden></progress><script nonce="{{.Nonce}}">
-const base={{printf "%q" .Base}}; const chunk=4*1024*1024; const input=document.querySelector('#files'); const status=document.querySelector('#status'); const progress=document.querySelector('#progress');
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LocalBridge receive</title><style nonce="{{.Nonce}}">*{box-sizing:border-box}body{font:17px system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#17202a;background:#f6f8fa}main{background:#fff;border-radius:16px;padding:22px;box-shadow:0 4px 18px #0001}input,button{font:inherit;padding:10px;margin:8px 0;width:100%}progress{width:100%;height:20px}.meta{color:#5f6b76;font-size:14px}</style></head><body><main><h1>LocalBridge</h1><p>Select files to send to this Windows device.</p><input id="files" type="file" multiple><button id="send">Send files</button><p id="status" class="meta"></p><progress id="progress" value="0" max="1" hidden></progress><script nonce="{{.Nonce}}">
+const base={{.Base}}; const chunk=4*1024*1024; const input=document.querySelector('#files'); const status=document.querySelector('#status'); const progress=document.querySelector('#progress');
 const memoryStorage=new Map();
 function storageGet(key){if(memoryStorage.has(key))return memoryStorage.get(key);try{if(typeof localStorage!=='undefined'){const value=localStorage.getItem(key);if(value!==null){memoryStorage.set(key,value);return value}}}catch(error){}return null}
 function storageSet(key,value){memoryStorage.set(key,value);try{if(typeof localStorage!=='undefined')localStorage.setItem(key,value)}catch(error){}}

@@ -20,6 +20,7 @@ type Settings struct {
 // network candidates used by the desktop GUI.
 type SettingsView struct {
 	Settings
+	HasUnsavedChanges    bool                `json:"has_unsaved_changes"`
 	ConfiguredLANAddress string              `json:"configured_lan_address"`
 	EffectiveLANAddress  string              `json:"effective_lan_address,omitempty"`
 	LANAddressCandidates []network.Candidate `json:"lan_address_candidates"`
@@ -31,5 +32,5 @@ type SettingsView struct {
 }
 
 func Defaults() Settings {
-	return Settings{Version: version, MinimizeToTray: true, NotificationSound: true, SendSound: true, ReceiveSound: true}
+	return Settings{Version: version, NotificationSound: true, SendSound: true, ReceiveSound: true}
 }

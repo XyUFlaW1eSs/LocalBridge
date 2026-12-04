@@ -28,7 +28,8 @@
     - 当 `settings.auto_accept` 为 `false` 时，任务进入 `pending` 状态（HTTP `202`）并发布 `file.receive_requested`；手机端轮询 `GET /receive/{token}/uploads/{uploadID}` 等待 Windows 端调用 `/approve` 后才开始分片上传；若被 `/reject`，进入终态 `rejected`。
     - 上传分片使用 `PUT /receive/{token}/uploads/{uploadID}` 配合 `Content-Range: bytes start-end/total`（单片上限 `16 MiB`），服务端校验连续偏移：对已持久化字节范围的相同重试幂等返回成功，跳偏或冲突字节返回 `409`。
     - 为兼容普通局域网 HTTP 非安全上下文（无 `window.crypto.subtle`）及隐私模式禁用 `localStorage` 的浏览器，移动端脚本采用确定性 128-bit 降级恢复键与页面内存状态兜底，服务端通过匹配文件元数据校验幂等重用，大文件最终 SHA-256 由服务端在流式落盘完成后统一计算。
-    - 同一次手机多选携带统一 `session_id`，在 Windows 接收历史中按会话聚合展示。
+    - 接收完成的文件直接以发送端原始文件名落盘至 `files.receive_dir`（保留普通 Unicode、空格、多点扩展名、无扩展名与点文件；仅对 Windows 非法字符、末尾点/空格及保留设备名进行安全映射），发生重名冲突时自动编号去重（如 `stem (1).ext`），绝不覆盖已有文件，同时兼容读取历史 `<uploadID>-<name>` 文件。
+    - 同一次手机多选携带统一 `session_id`，在 Windows 接收历史中按会话聚合展示；Web GUI 通过 `GET /api/v1/files/events` SSE 实时事件流（辅以自适应轮询与窗口焦点刷新）即时同步接收状态，并支持一键清除历史记录（保留本地已接收文件）。
 
 ### 1.3 Web GUI 与静态安全（`internal/web` & `internal/server`）
 - **内嵌前端**：`internal/web/static/` 内嵌于 Go 二进制，挂载在 `/app/`，包含**文件分享**、**接收记录**、**设置**三大视图，零外部 CDN 依赖。
@@ -38,11 +39,12 @@
   - 公开能力页面使用按响应生成的随机 nonce CSP，严禁内联执行 HTML/SVG 等主动内容。
 
 ### 1.4 设置持久化与 Windows 原生集成（`internal/modules/settings` & `internal/native`）
-- **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`explorer_context_menu`、`auto_accept`、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；读取接口返回 `SettingsView`，附带动态探测的可用局域网网卡候选列表与基准 URL。
+- **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`explorer_context_menu`、`auto_accept`、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；默认仅开启 `notification_sound`、`send_sound`、`receive_sound`。读取接口返回 `SettingsView`，附带 `has_unsaved_changes` 标记以及动态探测的可用局域网网卡候选列表与基准 URL。
+- **即时生效与持久化分离**：GUI 中的开关、分享地址与“恢复默认”操作会先通过运行时接口立即生效于当前进程与系统集成（不改写 `data/settings.json`），支持随时“放弃未保存更改”回退；点击“保存设置”才以 `0600` 权限原子替换 `data/settings.json` 供下次启动生效。若存在未保存改动且进程优雅退出，原生模块会自动将 HKCU 注册表恢复为上次保存快照；若遭遇异常退出，下次启动加载 `data/settings.json` 时会重新初始化同步一次。
 - **存储韧性**：以 `0600` 权限原子替换 `data/settings.json`；若发现损坏、超大或不支持的未来版本，先将原文件备份至私有诊断文件再原子写入默认值，普通 I/O 错误直接失败。
-- **事务性原生同步**：更新设置时，按顺序串行执行 Windows 注册表同步等外部 applier；任一步骤失败时按逆序回滚已应用的原生改动，未提交前绝不改写持久化文件或通知监听器。
+- **事务性原生同步**：更新或应用设置时，按顺序串行执行 Windows 注册表同步等外部 applier；任一步骤失败时按逆序回滚已应用的原生改动，未提交前绝不改写持久化文件或通知监听器。
 - **Windows 桌面能力**：
-  - **开机自启与右键菜单**：仅写入当前用户 `HKCU` 注册表（无需管理员权限），右键菜单名称为 `通过 Su~ 分享`，命令带引号以支持空格与中文/Unicode 路径。
+  - **开机自启与右键菜单**：仅写入当前用户 `HKCU` 注册表（无需管理员权限），右键菜单名称为 `通过 LocalBridge 分享`，命令带引号以支持空格与中文/Unicode 路径。
   - **单实例分享交接**：使用按监听端口隔离的 Windows 命名内核对象实现单实例租约；右键多选触发新进程时，优先通过回环 `POST /api/v1/files/shares`（携带稳定幂等键）把整批文件交给运行中实例，超时或失败再自行接管启动。
   - **WebView2 宿主与托盘**：纯 Go `go-webview2` 窗口仅导航至本地 `/app/` 来源；开启 `minimize_to_tray` 时拦截窗口关闭转为隐藏，通过 Win32 托盘菜单恢复页面或触发唯一一次优雅退出流程。
 
@@ -64,9 +66,12 @@
 | `GET /api/v1/system/health` | 返回服务状态、UTC 时间与 `request_id` | 免认证（便于本地探活） |
 | `GET /api/v1/system/capabilities` | 返回服务版本、传输 `scheme`、叶证书指纹及能力列表 | 启用认证时需 Bearer/Peer Token |
 | `GET /api/v1/system/config` | 返回脱敏后的生效配置 JSON 与来源信息 | 仅本机回环或管理 Token（拒绝 Peer Token） |
-| `GET /api/v1/settings` | 读取当前设置及局域网地址候选（`SettingsView`） | 同上（文件/设置管理边界） |
-| `PUT /api/v1/settings` | 事务性更新设置并同步 Windows 原生集成 | 同上 |
-| `POST /api/v1/settings/reset` | 恢复默认设置并同步回滚/重设原生集成 | 同上 |
+| `GET /api/v1/settings` | 读取当前设置、未保存标记及局域网地址候选（`SettingsView`） | 同上（文件/设置管理边界） |
+| `PUT /api/v1/settings` | 事务性更新设置、同步 Windows 原生集成并持久化供下次启动 | 同上 |
+| `POST /api/v1/settings/reset` | 恢复默认设置、同步原生集成并持久化 | 同上 |
+| `PUT /api/v1/settings/runtime` | 仅在当前运行时立即生效并同步原生集成（不写盘） | 同上 |
+| `POST /api/v1/settings/runtime/reset` | 将默认设置仅应用到当前运行时（不写盘） | 同上 |
+| `POST /api/v1/settings/runtime/discard` | 放弃未保存改动，回退运行时与原生集成至上次保存快照 | 同上 |
 
 ### 2.2 剪贴板与设备同步接口
 
@@ -91,7 +96,7 @@
 | 会话查询/删除 | `GET/DELETE /api/v1/files/shares/{id}`、`DELETE /api/v1/files/shares` | 查询、单条删除或清空全部活跃分享并失效对应 Token |
 | 分享二维码 | `GET /api/v1/files/shares/{id}/qr`、`/qr.png` | 返回渲染无关 QR JSON 契约或 `256x256` 离线 PNG |
 | 接收入口管理 | `GET/POST /api/v1/files/receivers`、`POST .../ensure`、`GET .../active` | 创建或复用全局活跃接收器；`/active/qr` 与 `/active/qr.png` 返回对应二维码 |
-| 接收记录与审批 | `GET /api/v1/files/receives`、`DELETE .../receives/{id}`、`POST /api/v1/files/uploads/{uploadID}/approve\|reject` | 列出/删除已接收文件与记录；批准或拒绝 `pending` 状态的待上传文件 |
+| 接收记录与审批 | `GET /api/v1/files/events`、`GET /api/v1/files/receives`、`DELETE .../receives`、`DELETE .../receives/{id}`、`POST /api/v1/files/uploads/{uploadID}/approve\|reject` | SSE 实时推送接收/上传状态变更；列出接收记录；一键清空全部接收/上传记录（保留磁盘已完成文件）；删除单条记录与对应文件；批准或拒绝 `pending` 状态的待上传文件 |
 | 公开分享页面 | `GET /share/{token}`、`GET /share/{token}/metadata` | 移动端分享页 HTML 与快捷指令友好的 JSON 元数据 |
 | 公开文件下载 | `GET/HEAD /share/{token}/files/{fileID}` | 支持 `Range` 断点续传的流式文件下载，附带 `X-Content-SHA256` |
 | 公开上传页面 | `GET /receive/{token}`、`GET /receive/{token}/metadata` | 移动端多文件选择上传页面与元信息 |

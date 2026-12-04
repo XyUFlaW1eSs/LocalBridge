@@ -465,3 +465,216 @@ func TestSettingsHTTPApplierFailureUsesGenericError(t *testing.T) {
 		t.Fatalf("settings reset applier error was exposed: status=%d body=%s", resetRecorder.Code, resetRecorder.Body.String())
 	}
 }
+
+func TestDefaultsOnlyEnableNotificationSounds(t *testing.T) {
+	defaults := Defaults()
+	if defaults.AutoStart || defaults.MinimizeToTray || defaults.ExplorerContextMenu || defaults.AutoAccept || defaults.LANAddress != "" {
+		t.Fatalf("unexpected enabled non-sound defaults: %#v", defaults)
+	}
+	if !defaults.NotificationSound || !defaults.SendSound || !defaults.ReceiveSound {
+		t.Fatalf("expected sound defaults to remain enabled: %#v", defaults)
+	}
+}
+
+func TestSettingsRuntimeApplyDiscardAndPersistLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.HasUnsavedChanges() {
+		t.Fatal("fresh store reported unsaved changes")
+	}
+	var applied []Settings
+	store.AddApplier(func(_, next Settings) error {
+		applied = append(applied, next)
+		return nil
+	})
+	var notified []Settings
+	store.AddListener(func(updated Settings) {
+		notified = append(notified, updated)
+	})
+
+	runtimeValue := Defaults()
+	runtimeValue.ExplorerContextMenu = true
+	runtimeValue.AutoStart = true
+	got, err := store.Apply(runtimeValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ExplorerContextMenu || !store.Get().ExplorerContextMenu || !store.HasUnsavedChanges() {
+		t.Fatalf("runtime apply did not update live state: got=%#v saved=%#v", got, store.Saved())
+	}
+	if store.Saved() != Defaults() || len(applied) != 1 || len(notified) != 1 {
+		t.Fatalf("runtime apply mutated saved state or skipped callbacks: saved=%#v applied=%d notified=%d", store.Saved(), len(applied), len(notified))
+	}
+
+	reloaded, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Get() != Defaults() {
+		t.Fatalf("runtime apply unexpectedly persisted to disk: %#v", reloaded.Get())
+	}
+
+	discarded, err := store.Discard()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if discarded != Defaults() || store.Get() != Defaults() || store.HasUnsavedChanges() || len(applied) != 2 || len(notified) != 2 {
+		t.Fatalf("discard did not restore saved state: discarded=%#v live=%#v applied=%d notified=%d", discarded, store.Get(), len(applied), len(notified))
+	}
+	if err := store.RestoreSaved(); err != nil {
+		t.Fatal(err)
+	}
+	if len(applied) != 2 {
+		t.Fatalf("RestoreSaved invoked applier when no unsaved changes existed: applied=%d", len(applied))
+	}
+
+	if _, err := store.Apply(runtimeValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyDefaults(); err != nil {
+		t.Fatal(err)
+	}
+	if store.HasUnsavedChanges() {
+		t.Fatal("ApplyDefaults back to Defaults still reported unsaved changes")
+	}
+
+	if _, err := store.Apply(runtimeValue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Set(runtimeValue); err != nil {
+		t.Fatal(err)
+	}
+	if store.HasUnsavedChanges() || store.Saved() != runtimeValue {
+		t.Fatalf("Set did not promote runtime settings to saved: saved=%#v unsaved=%v", store.Saved(), store.HasUnsavedChanges())
+	}
+	reloaded, err = NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Get() != runtimeValue {
+		t.Fatalf("persisted settings mismatch after Set: %#v", reloaded.Get())
+	}
+}
+
+func TestSettingsRuntimeApplyFailureRollsBackWithoutPersisting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	store, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls []string
+	failure := errors.New("injected runtime applier failure")
+	store.AddApplier(func(_, next Settings) error {
+		calls = append(calls, fmt.Sprintf("a:%v", next.ExplorerContextMenu))
+		return nil
+	})
+	store.AddApplier(func(_, next Settings) error {
+		calls = append(calls, fmt.Sprintf("b:%v", next.ExplorerContextMenu))
+		if next.ExplorerContextMenu {
+			return failure
+		}
+		return nil
+	})
+	next := Defaults()
+	next.ExplorerContextMenu = true
+	if _, err := store.Apply(next); !errors.Is(err, failure) {
+		t.Fatalf("unexpected Apply error: %v", err)
+	}
+	if store.Get() != Defaults() || store.HasUnsavedChanges() {
+		t.Fatalf("failed runtime Apply mutated store: live=%#v unsaved=%v", store.Get(), store.HasUnsavedChanges())
+	}
+	if strings.Join(calls, ",") != "a:true,b:true,b:false,a:false" {
+		t.Fatalf("unexpected rollback order: %v", calls)
+	}
+}
+
+func TestSettingsRuntimeHTTPWorkflowAndSecurity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	module, err := New(config.SettingsConfig{StorePath: path}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	module.Routes(mux)
+
+	for _, tc := range []struct {
+		method string
+		target string
+	}{
+		{http.MethodPut, "/api/v1/settings/runtime"},
+		{http.MethodPost, "/api/v1/settings/runtime/reset"},
+		{http.MethodPost, "/api/v1/settings/runtime/discard"},
+	} {
+		remote := httptest.NewRequest(tc.method, tc.target, bytes.NewReader([]byte(`{"version":1}`)))
+		remote.RemoteAddr = "192.168.1.9:1234"
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, remote)
+		if recorder.Code != http.StatusForbidden {
+			t.Fatalf("remote %s %s status=%d", tc.method, tc.target, recorder.Code)
+		}
+	}
+
+	body, _ := json.Marshal(Settings{Version: version, ExplorerContextMenu: true, NotificationSound: true, SendSound: true, ReceiveSound: true})
+	applyReq := httptest.NewRequest(http.MethodPut, "/api/v1/settings/runtime", bytes.NewReader(body))
+	applyReq.RemoteAddr = "127.0.0.1:1234"
+	applyReq.Header.Set("Content-Type", "application/json")
+	applyRec := httptest.NewRecorder()
+	mux.ServeHTTP(applyRec, applyReq)
+	if applyRec.Code != http.StatusOK {
+		t.Fatalf("runtime apply status=%d body=%s", applyRec.Code, applyRec.Body.String())
+	}
+	var view SettingsView
+	if err := json.Unmarshal(applyRec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if !view.ExplorerContextMenu || !view.HasUnsavedChanges {
+		t.Fatalf("unexpected runtime apply view: %#v", view)
+	}
+
+	discardReq := httptest.NewRequest(http.MethodPost, "/api/v1/settings/runtime/discard", nil)
+	discardReq.RemoteAddr = "127.0.0.1:1234"
+	discardRec := httptest.NewRecorder()
+	mux.ServeHTTP(discardRec, discardReq)
+	if discardRec.Code != http.StatusOK {
+		t.Fatalf("runtime discard status=%d body=%s", discardRec.Code, discardRec.Body.String())
+	}
+	if err := json.Unmarshal(discardRec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.ExplorerContextMenu || view.HasUnsavedChanges {
+		t.Fatalf("unexpected runtime discard view: %#v", view)
+	}
+
+	persisted := Defaults()
+	persisted.AutoAccept = true
+	if _, err := module.Store().Set(persisted); err != nil {
+		t.Fatal(err)
+	}
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/v1/settings/runtime/reset", nil)
+	resetReq.RemoteAddr = "127.0.0.1:1234"
+	resetRec := httptest.NewRecorder()
+	mux.ServeHTTP(resetRec, resetReq)
+	if resetRec.Code != http.StatusOK {
+		t.Fatalf("runtime reset status=%d body=%s", resetRec.Code, resetRec.Body.String())
+	}
+	if err := json.Unmarshal(resetRec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.AutoAccept || !view.HasUnsavedChanges || module.Store().Saved() != persisted {
+		t.Fatalf("runtime reset did not keep saved snapshot separate: view=%#v saved=%#v", view, module.Store().Saved())
+	}
+
+	module.Store().AddApplier(func(_, _ Settings) error { return errors.New(`C:\secret\registry path`) })
+	errReq := httptest.NewRequest(http.MethodPut, "/api/v1/settings/runtime", bytes.NewReader(body))
+	errReq.RemoteAddr = "127.0.0.1:1234"
+	errReq.Header.Set("Content-Type", "application/json")
+	errReq.Header.Set("X-Request-ID", "runtime-err-1")
+	errRec := httptest.NewRecorder()
+	mux.ServeHTTP(errRec, errReq)
+	if errRec.Code != http.StatusInternalServerError || !strings.Contains(errRec.Body.String(), "failed to apply settings") || !strings.Contains(errRec.Body.String(), "runtime-err-1") || strings.Contains(errRec.Body.String(), "registry path") {
+		t.Fatalf("runtime apply exposed internal error: status=%d body=%s", errRec.Code, errRec.Body.String())
+	}
+}

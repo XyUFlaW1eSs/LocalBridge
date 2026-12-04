@@ -29,6 +29,7 @@ type Store struct {
 	path           string
 	mu             sync.RWMutex
 	value          Settings
+	saved          Settings
 	appliers       []Applier
 	listeners      []func(Settings)
 	recovery       RecoveryState
@@ -45,7 +46,8 @@ func newStore(path string, recoveryBackup func([]byte) error) (*Store, error) {
 	if path == "" {
 		return nil, errors.New("settings store path must not be empty")
 	}
-	s := &Store{path: path, value: Defaults(), recoveryBackup: recoveryBackup, logger: slog.Default()}
+	defaults := Defaults()
+	s := &Store{path: path, value: defaults, saved: defaults, recoveryBackup: recoveryBackup, logger: slog.Default()}
 	s.persist = s.saveValue
 	if err := s.load(); err != nil {
 		return nil, err
@@ -57,6 +59,21 @@ func (s *Store) Get() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.value
+}
+
+// Saved returns the last settings snapshot persisted to disk.
+func (s *Store) Saved() Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.saved
+}
+
+// HasUnsavedChanges reports whether the active runtime settings differ from
+// the last persisted settings snapshot.
+func (s *Store) HasUnsavedChanges() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.value != s.saved
 }
 
 // RecoveryState reports whether the store recovered from invalid persisted
@@ -103,6 +120,58 @@ func (s *Store) SetLogger(logger *slog.Logger) {
 }
 
 func (s *Store) Set(value Settings) (Settings, error) {
+	return s.commit(value, true)
+}
+
+// Apply updates the active runtime settings and external integrations without
+// persisting to disk, so unsaved changes take effect immediately for this run.
+func (s *Store) Apply(value Settings) (Settings, error) {
+	return s.commit(value, false)
+}
+
+// ApplyDefaults applies the default settings to the current runtime without
+// persisting them to disk.
+func (s *Store) ApplyDefaults() (Settings, error) { return s.Apply(Defaults()) }
+
+// Discard reverts runtime settings and external integrations back to the last
+// persisted snapshot.
+func (s *Store) Discard() (Settings, error) {
+	s.mu.Lock()
+	target := s.saved
+	previous := s.value
+	if previous == target {
+		s.mu.Unlock()
+		return target, nil
+	}
+	appliers := append([]Applier(nil), s.appliers...)
+	listeners := append([]func(Settings){}, s.listeners...)
+	applied := make([]Applier, 0, len(appliers))
+	for _, applier := range appliers {
+		applied = append(applied, applier)
+		if err := applier(previous, target); err != nil {
+			transactionErr := joinTransactionErrors(err, s.rollbackLocked(applied, target, previous))
+			s.mu.Unlock()
+			return Settings{}, transactionErr
+		}
+	}
+	s.value = target
+	s.mu.Unlock()
+	for _, listener := range listeners {
+		listener(target)
+	}
+	return target, nil
+}
+
+// RestoreSaved restores external integrations to the persisted settings
+// snapshot when runtime changes were left unsaved.
+func (s *Store) RestoreSaved() error {
+	_, err := s.Discard()
+	return err
+}
+
+func (s *Store) Reset() (Settings, error) { return s.Set(Defaults()) }
+
+func (s *Store) commit(value Settings, persist bool) (Settings, error) {
 	value.Version = version
 	s.mu.Lock()
 	previous := s.value
@@ -117,10 +186,13 @@ func (s *Store) Set(value Settings) (Settings, error) {
 			return Settings{}, transactionErr
 		}
 	}
-	if err := s.persistValue(value); err != nil {
-		transactionErr := joinTransactionErrors(err, s.rollbackLocked(applied, value, previous))
-		s.mu.Unlock()
-		return Settings{}, transactionErr
+	if persist {
+		if err := s.persistValue(value); err != nil {
+			transactionErr := joinTransactionErrors(err, s.rollbackLocked(applied, value, previous))
+			s.mu.Unlock()
+			return Settings{}, transactionErr
+		}
+		s.saved = value
 	}
 	s.value = value
 	s.mu.Unlock()
@@ -129,8 +201,6 @@ func (s *Store) Set(value Settings) (Settings, error) {
 	}
 	return value, nil
 }
-
-func (s *Store) Reset() (Settings, error) { return s.Set(Defaults()) }
 
 func (s *Store) persistValue(value Settings) error {
 	if s.persist == nil {
@@ -201,6 +271,7 @@ func (s *Store) load() error {
 		return s.recoverInvalid("unsupported_version", data)
 	}
 	s.value = value
+	s.saved = value
 	return nil
 }
 
@@ -214,6 +285,7 @@ func (s *Store) recoverInvalid(reason string, data []byte) error {
 	}
 	s.mu.Lock()
 	s.value = defaults
+	s.saved = defaults
 	s.recovery = RecoveryState{Recovered: true, Reason: reason}
 	s.mu.Unlock()
 	return nil

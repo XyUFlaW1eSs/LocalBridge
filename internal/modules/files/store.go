@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
 )
@@ -647,7 +648,10 @@ func (s *Store) Upload(id, token string, start, total int64, data []byte, now ti
 			_ = s.saveLocked()
 			return Upload{}, errors.New("uploaded file sha256 does not match metadata")
 		}
-		finalPath := s.finalPath(id, upload.Name)
+		finalPath, err := s.nextAvailableReceivePathLocked(upload.Name)
+		if err != nil {
+			return Upload{}, err
+		}
 		if err := os.Rename(partPath, finalPath); err != nil {
 			return Upload{}, fmt.Errorf("finalize upload: %w", err)
 		}
@@ -707,6 +711,29 @@ func (s *Store) DeleteReceive(id string) error {
 	}
 	delete(s.receives, id)
 	return s.saveLocked()
+}
+
+// ClearReceives removes all receive and upload records from the store without
+// deleting finalized received files on disk. Unfinished .part temp files are
+// cleaned up after state persistence succeeds.
+func (s *Store) ClearReceives() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previousReceives := s.receives
+	previousUploads := s.uploads
+	s.receives = make(map[string]ReceiveRecord)
+	s.uploads = make(map[string]Upload)
+	if err := s.saveLocked(); err != nil {
+		s.receives = previousReceives
+		s.uploads = previousUploads
+		return err
+	}
+	for id, upload := range previousUploads {
+		if upload.Status != uploadStatusDone {
+			_ = os.Remove(s.partPath(id))
+		}
+	}
+	return nil
 }
 
 func (s *Store) expireLocked(now time.Time) bool {
@@ -918,20 +945,29 @@ func (s *Store) recoverUploads() (bool, error) {
 			continue
 		}
 
-		finalPath := s.finalPath(id, upload.Name)
-		candidate := finalPath
-		info, err := os.Stat(candidate)
-		if errors.Is(err, os.ErrNotExist) {
-			info, err = os.Stat(partPath)
-			if err == nil && info.Mode().IsRegular() && info.Size() == upload.Size {
-				if err := os.Rename(partPath, finalPath); err != nil {
-					return false, fmt.Errorf("recover upload %s: %w", id, err)
-				}
-				info, err = os.Stat(finalPath)
+		var candidate string
+		partInfo, partErr := os.Lstat(partPath)
+		if partErr == nil && partInfo.Mode()&os.ModeSymlink == 0 && partInfo.Mode().IsRegular() && partInfo.Size() == upload.Size {
+			destPath, err := s.nextAvailableReceivePathLocked(upload.Name)
+			if err != nil {
+				return false, fmt.Errorf("allocate recovered upload path %s: %w", id, err)
 			}
-			candidate = finalPath
+			if err := os.Rename(partPath, destPath); err != nil {
+				return false, fmt.Errorf("recover upload %s: %w", id, err)
+			}
+			candidate = destPath
+		} else {
+			for _, path := range []string{s.finalPath(id, upload.Name), s.legacyFinalPath(id, upload.Name)} {
+				if s.isReceivePathClaimedLocked(path, id) {
+					continue
+				}
+				if s.validRestoredReceiveFile(path, upload.Size) {
+					candidate = path
+					break
+				}
+			}
 		}
-		if err != nil || !info.Mode().IsRegular() || info.Size() != upload.Size {
+		if candidate == "" {
 			upload.Status = uploadStatusFailed
 			upload.Error = "completed upload data is missing after restart"
 			upload.UpdatedAt = now
@@ -1082,15 +1118,120 @@ func (s *Store) sharePath(id, name string) string {
 	return filepath.Join(s.shareDir, id, filepath.Base(name))
 }
 
-func (s *Store) finalPath(id, name string) string {
-	base := filepath.Base(name)
-	return filepath.Join(s.receiveDir, id+"-"+base)
+var windowsReservedDeviceStems = map[string]struct{}{
+	"CON": {}, "PRN": {}, "AUX": {}, "NUL": {},
+	"COM1": {}, "COM2": {}, "COM3": {}, "COM4": {}, "COM5": {}, "COM6": {}, "COM7": {}, "COM8": {}, "COM9": {},
+	"LPT1": {}, "LPT2": {}, "LPT3": {}, "LPT4": {}, "LPT5": {}, "LPT6": {}, "LPT7": {}, "LPT8": {}, "LPT9": {},
 }
 
-// restoreReceivePath derives the only path that a historical receive record
-// may regain: the current store's final path for its validated upload ID and
-// cleaned filename. A path from old JSON is never trusted as the source of the
-// candidate, and a missing or mismatched file leaves the record non-operable.
+func diskReceiveName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if r < 0x20 || strings.ContainsRune(`<>:"/\|?*`, r) {
+			b.WriteByte('_')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	sanitized := strings.TrimRight(b.String(), ". ")
+	if sanitized == "" || sanitized == "." || sanitized == ".." {
+		return "file"
+	}
+	stem := sanitized
+	if dot := strings.IndexByte(sanitized, '.'); dot >= 0 {
+		stem = sanitized[:dot]
+	}
+	if _, reserved := windowsReservedDeviceStems[strings.ToUpper(stem)]; reserved {
+		sanitized = "_" + sanitized
+	}
+	if len(sanitized) > 255 {
+		partStem, partExt := splitReceiveName(sanitized)
+		if len(partExt) < 255 {
+			sanitized = trimUTF8Bytes(partStem, 255-len(partExt)) + partExt
+		} else {
+			sanitized = trimUTF8Bytes(sanitized, 255)
+		}
+		sanitized = strings.TrimRight(sanitized, ". ")
+		if sanitized == "" || sanitized == "." || sanitized == ".." {
+			return "file"
+		}
+	}
+	return sanitized
+}
+
+func splitReceiveName(name string) (stem, ext string) {
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 {
+		return name, ""
+	}
+	return name[:dot], name[dot:]
+}
+
+func truncateReceiveStem(stem, suffix, ext string) string {
+	maxStemBytes := 255 - len(suffix) - len(ext)
+	if maxStemBytes < 1 {
+		return trimUTF8Bytes(stem+suffix+ext, 255)
+	}
+	if len(stem) <= maxStemBytes {
+		return stem + suffix + ext
+	}
+	return trimUTF8Bytes(stem, maxStemBytes) + suffix + ext
+}
+
+func trimUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	out := s[:maxBytes]
+	for len(out) > 0 && !utf8.ValidString(out) {
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+func (s *Store) finalPath(_ string, name string) string {
+	return filepath.Join(s.receiveDir, diskReceiveName(filepath.Base(name)))
+}
+
+func (s *Store) legacyFinalPath(id, name string) string {
+	return filepath.Join(s.receiveDir, id+"-"+filepath.Base(name))
+}
+
+func (s *Store) nextAvailableReceivePathLocked(name string) (string, error) {
+	diskName := diskReceiveName(filepath.Base(name))
+	candidate := filepath.Join(s.receiveDir, diskName)
+	if !s.safeReceivePath(candidate) {
+		return "", errors.New("receive path escapes receive directory")
+	}
+	if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
+		return candidate, nil
+	} else if err != nil {
+		return "", fmt.Errorf("inspect receive destination: %w", err)
+	}
+	stem, ext := splitReceiveName(diskName)
+	for i := 1; i <= 10000; i++ {
+		numbered := truncateReceiveStem(stem, fmt.Sprintf(" (%d)", i), ext)
+		candidate = filepath.Join(s.receiveDir, numbered)
+		if !s.safeReceivePath(candidate) {
+			return "", errors.New("receive path escapes receive directory")
+		}
+		if _, err := os.Lstat(candidate); errors.Is(err, os.ErrNotExist) {
+			return candidate, nil
+		} else if err != nil {
+			return "", fmt.Errorf("inspect receive destination: %w", err)
+		}
+	}
+	return "", errors.New("too many duplicate receive filenames")
+}
+
+// restoreReceivePath verifies a historical receive record path within
+// receiveDir, or reconstructs the store's direct/legacy path when path is
+// absent. Paths outside receiveDir, symlinks, temp parts, or size mismatches
+// are never restored.
 func (s *Store) restoreReceivePath(record storedReceiveRecord, upload *Upload) string {
 	name := record.Name
 	expectedSize := record.Size
@@ -1105,15 +1246,56 @@ func (s *Store) restoreReceivePath(record storedReceiveRecord, upload *Upload) s
 	if err != nil || expectedSize < 0 {
 		return ""
 	}
-	candidate := s.finalPath(record.UploadID, name)
-	if !s.safeReceivePath(candidate) {
+	if record.Path != "" {
+		abs, absErr := filepath.Abs(filepath.Clean(record.Path))
+		if absErr == nil && s.validRestoredReceiveFile(abs, expectedSize) {
+			return abs
+		}
 		return ""
 	}
-	info, err := os.Stat(candidate)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != expectedSize {
-		return ""
+	for _, candidate := range []string{
+		s.finalPath(record.UploadID, name),
+		s.legacyFinalPath(record.UploadID, name),
+	} {
+		if s.validRestoredReceiveFile(candidate, expectedSize) {
+			return candidate
+		}
 	}
-	return candidate
+	return ""
+}
+
+func (s *Store) validRestoredReceiveFile(path string, expectedSize int64) bool {
+	if !s.safeReceivePath(path) {
+		return false
+	}
+	base := filepath.Base(path)
+	if len(base) == 70 && strings.HasPrefix(base, ".") && strings.HasSuffix(base, ".part") && validID(base[1:65]) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() != expectedSize {
+		return false
+	}
+	return true
+}
+
+func (s *Store) isReceivePathClaimedLocked(path, uploadID string) bool {
+	cleaned := filepath.Clean(path)
+	targetInfo, targetErr := os.Lstat(cleaned)
+	for _, record := range s.receives {
+		if record.UploadID == uploadID || record.Path == "" {
+			continue
+		}
+		if filepath.Clean(record.Path) == cleaned {
+			return true
+		}
+		if targetErr == nil {
+			if existingInfo, err := os.Lstat(record.Path); err == nil && os.SameFile(targetInfo, existingInfo) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Store) safeReceivePath(path string) bool {

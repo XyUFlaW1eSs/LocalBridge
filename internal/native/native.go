@@ -147,6 +147,11 @@ func (m *Module) Stop(ctx context.Context) error {
 			first = ctx.Err()
 		}
 	}
+	if m.settings != nil && m.settings.HasUnsavedChanges() {
+		if err := m.settings.RestoreSaved(); err != nil {
+			m.logger.Warn("failed to restore saved settings on shutdown", "error", err)
+		}
+	}
 	if err := m.backend.Stop(ctx); err != nil && first == nil {
 		first = err
 	}
