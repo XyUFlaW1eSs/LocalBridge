@@ -253,8 +253,9 @@ func (m *Module) handleCreateBrowserShare(w http.ResponseWriter, r *http.Request
 			writeError(w, http.StatusInternalServerError, "failed to create browser share file", requestID(r))
 			return
 		}
-		hash := sha256.New()
-		written, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(part, m.store.cfg.MaxFileBytes+1))
+		bufPtr := copyBufferPool.Get().(*[]byte)
+		written, copyErr := io.CopyBuffer(file, io.LimitReader(part, m.store.cfg.MaxFileBytes+1), *bufPtr)
+		copyBufferPool.Put(bufPtr)
 		closeErr := file.Close()
 		_ = part.Close()
 		if copyErr != nil || closeErr != nil {
@@ -619,35 +620,34 @@ func (m *Module) handlePublicShareMetadata(w http.ResponseWriter, r *http.Reques
 }
 
 func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
-	shareID, file, path, ok := m.store.SourceFile(strings.TrimSpace(r.PathValue("token")), strings.TrimSpace(r.PathValue("fileID")), time.Now().UTC())
+	shareID, stored, ok := m.store.sourceFile(strings.TrimSpace(r.PathValue("token")), strings.TrimSpace(r.PathValue("fileID")), time.Now().UTC())
 	if !ok {
 		writeError(w, http.StatusNotFound, "file not found or share expired", requestID(r))
 		return
 	}
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(stored.SourcePath)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		writeError(w, http.StatusGone, "source file is no longer available", requestID(r))
 		return
 	}
-	content, err := os.Open(path)
+	content, err := os.Open(stored.SourcePath)
 	if err != nil {
 		writeError(w, http.StatusGone, "source file is no longer available", requestID(r))
 		return
 	}
 	defer content.Close()
 	openedInfo, err := content.Stat()
-	latestInfo, latestErr := os.Lstat(path)
-	if err != nil || latestErr != nil || latestInfo.Mode()&os.ModeSymlink != 0 || !latestInfo.Mode().IsRegular() || !openedInfo.Mode().IsRegular() || openedInfo.Size() != file.Size || latestInfo.Size() != file.Size {
+	latestInfo, latestErr := os.Lstat(stored.SourcePath)
+	if err != nil || latestErr != nil || latestInfo.Mode()&os.ModeSymlink != 0 || !latestInfo.Mode().IsRegular() || !openedInfo.Mode().IsRegular() || openedInfo.Size() != stored.Size || latestInfo.Size() != stored.Size {
 		writeError(w, http.StatusGone, "source file changed or is unavailable", requestID(r))
 		return
 	}
-	digest, err := hashOpenFile(content)
-	if err != nil || !constantTokenEqual(digest, file.SHA256) {
+	if !verifyStoredFileContent(content, stored, openedInfo, latestInfo) {
 		writeError(w, http.StatusGone, "source file content changed", requestID(r))
 		return
 	}
 	inline := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("disposition")), "inline")
-	if inline && !safeInlineMIME(file.MIMEType) {
+	if inline && !safeInlineMIME(stored.MIMEType) {
 		writeError(w, http.StatusBadRequest, "inline preview is not allowed for this file type", requestID(r))
 		return
 	}
@@ -656,16 +656,39 @@ func (m *Module) handleDownload(w http.ResponseWriter, r *http.Request) {
 		disposition = "inline"
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", file.MIMEType)
-	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+urlEscape(file.Name))
-	w.Header().Set("X-Content-SHA256", file.SHA256)
+	w.Header().Set("Content-Type", stored.MIMEType)
+	w.Header().Set("Content-Disposition", disposition+"; filename*=UTF-8''"+urlEscape(stored.Name))
+	w.Header().Set("X-Content-SHA256", stored.SHA256)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; sandbox")
-	tracked := newDownloadResponseWriter(w)
-	http.ServeContent(tracked, r, file.Name, time.Time{}, content)
-	if downloadCompleted(r, tracked, file) {
-		m.publishSentFile(shareID, file)
+	if shouldTrackFullDownload(r) {
+		tracked := newDownloadResponseWriter(w)
+		http.ServeContent(tracked, r, stored.Name, time.Time{}, content)
+		if downloadCompleted(r, tracked, stored.File) {
+			m.publishSentFile(shareID, stored.File)
+		}
+		return
 	}
+	http.ServeContent(w, r, stored.Name, time.Time{}, content)
+}
+
+func verifyStoredFileContent(content *os.File, stored storedFile, openedInfo, latestInfo os.FileInfo) bool {
+	if stored.ModTimeUnixNano == 0 || stored.QuickDigest == "" {
+		digest, err := hashOpenFile(content)
+		return err == nil && constantTokenEqual(digest, stored.SHA256)
+	}
+	if openedInfo.ModTime().UnixNano() != stored.ModTimeUnixNano || latestInfo.ModTime().UnixNano() != stored.ModTimeUnixNano {
+		return false
+	}
+	quick, err := quickDigestOpenFile(content, stored.Size)
+	return err == nil && constantTokenEqual(quick, stored.QuickDigest)
+}
+
+func shouldTrackFullDownload(r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	return !hasAnyHeader(r, "Range", "If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range")
 }
 
 func (m *Module) handlePublicReceiver(w http.ResponseWriter, r *http.Request) {
@@ -804,29 +827,30 @@ func (m *Module) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error(), requestID(r))
 		return
 	}
-	if end-start+1 > maxUploadChunkSize {
+	chunkLen := end - start + 1
+	if chunkLen > maxUploadChunkSize {
 		writeError(w, http.StatusRequestEntityTooLarge, "upload chunk is too large", requestID(r))
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxUploadChunkSize+1))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "read upload chunk failed", requestID(r))
-		return
-	}
-	if int64(len(body)) != end-start+1 {
+	if r.ContentLength >= 0 && r.ContentLength != chunkLen {
 		writeError(w, http.StatusBadRequest, "content range length does not match body", requestID(r))
 		return
 	}
-	result, err := m.store.Upload(uploadID, strings.TrimSpace(r.PathValue("token")), start, total, body, time.Now().UTC())
+	bodyReader := r.Body
+	if bodyReader == nil {
+		bodyReader = http.NoBody
+	}
+	result, err := m.store.UploadStream(uploadID, strings.TrimSpace(r.PathValue("token")), start, total, chunkLen, http.MaxBytesReader(w, bodyReader, chunkLen), time.Now().UTC())
 	if err != nil {
 		if updated, exists := m.store.GetUpload(uploadID); exists && updated.Status == uploadStatusFailed && previous.Status != uploadStatusFailed {
 			m.notifyFileEvent("upload_failed")
 		}
 		status := http.StatusConflict
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errBadChunkBody) {
+			status = http.StatusBadRequest
+		} else if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
-		}
-		if errors.Is(err, os.ErrPermission) {
+		} else if errors.Is(err, os.ErrPermission) {
 			status = http.StatusUnauthorized
 		}
 		writeError(w, status, err.Error(), requestID(r))

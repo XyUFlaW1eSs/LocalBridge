@@ -94,8 +94,10 @@ type storedReceiveRecord struct {
 
 type storedFile struct {
 	File
-	SourcePath string `json:"source_path"`
-	Owned      bool   `json:"owned,omitempty"`
+	SourcePath      string `json:"source_path"`
+	Owned           bool   `json:"owned,omitempty"`
+	ModTimeUnixNano int64  `json:"mod_time_unix_nano,omitempty"`
+	QuickDigest     string `json:"quick_digest,omitempty"`
 }
 
 type storedShare struct {

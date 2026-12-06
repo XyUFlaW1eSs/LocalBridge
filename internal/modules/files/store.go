@@ -1,12 +1,16 @@
 package files
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"mime"
 	"net/http"
@@ -22,11 +26,30 @@ import (
 )
 
 const (
-	stateVersion       = 1
-	maxStateBytes      = 32 * 1024 * 1024
-	maxUploadChunkSize = 16 * 1024 * 1024
-	maxSessionIDLength = 128
+	stateVersion             = 1
+	maxStateBytes            = 32 * 1024 * 1024
+	maxUploadChunkSize       = 16 * 1024 * 1024
+	maxSessionIDLength       = 128
+	quickDigestChunkBytes    = 64 * 1024
+	quickDigestFullThreshold = 3 * quickDigestChunkBytes
+	uploadStreamBufferSize   = 64 * 1024
 )
+
+var (
+	errBadChunkBody = errors.New("invalid upload chunk body")
+	copyBufferPool  = sync.Pool{
+		New: func() any {
+			buf := make([]byte, uploadStreamBufferSize)
+			return &buf
+		},
+	}
+)
+
+type uploadState struct {
+	mu       sync.Mutex
+	hash     hash.Hash
+	hashedTo int64
+}
 
 type Store struct {
 	cfg        config.FilesConfig
@@ -39,6 +62,9 @@ type Store struct {
 	receivers map[string]Receiver
 	uploads   map[string]Upload
 	receives  map[string]ReceiveRecord
+
+	uploadStatesMu sync.Mutex
+	uploadStates   map[string]*uploadState
 }
 
 func NewStore(cfg config.FilesConfig) (*Store, error) {
@@ -66,7 +92,17 @@ func NewStore(cfg config.FilesConfig) (*Store, error) {
 	if err := cleanupBrowserTemps(shareDir); err != nil {
 		return nil, err
 	}
-	s := &Store{cfg: cfg, path: storePath, shareDir: shareDir, receiveDir: receiveDir, shares: make(map[string]storedShare), receivers: make(map[string]Receiver), uploads: make(map[string]Upload), receives: make(map[string]ReceiveRecord)}
+	s := &Store{
+		cfg:          cfg,
+		path:         storePath,
+		shareDir:     shareDir,
+		receiveDir:   receiveDir,
+		shares:       make(map[string]storedShare),
+		receivers:    make(map[string]Receiver),
+		uploads:      make(map[string]Upload),
+		receives:     make(map[string]ReceiveRecord),
+		uploadStates: make(map[string]*uploadState),
+	}
 	if err := s.load(); err != nil {
 		return nil, err
 	}
@@ -153,38 +189,47 @@ func (s *Store) createShare(paths []string, idempotencyKey string, now time.Time
 }
 
 func (s *Store) ListShares(now time.Time) []Share {
-	s.mu.Lock()
-	s.expireLocked(now)
-	_ = s.saveLocked()
-	shares := make([]Share, 0, len(s.shares))
-	for _, record := range s.shares {
-		shares = append(shares, publicShare(record, false))
-	}
-	s.mu.Unlock()
+	var shares []Share
+	s.withReadState(now, func() {
+		shares = make([]Share, 0, len(s.shares))
+		for _, record := range s.shares {
+			shares = append(shares, publicShare(record, false))
+		}
+	})
 	sort.Slice(shares, func(i, j int) bool { return shares[i].CreatedAt.After(shares[j].CreatedAt) })
 	return shares
 }
 
 func (s *Store) GetShare(id string, now time.Time) (Share, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireLocked(now)
-	record, ok := s.shares[id]
-	if !ok {
-		return Share{}, false
-	}
-	return publicShare(record, false), true
+	var (
+		share Share
+		found bool
+	)
+	s.withReadState(now, func() {
+		record, ok := s.shares[id]
+		if !ok {
+			return
+		}
+		share = publicShare(record, false)
+		found = true
+	})
+	return share, found
 }
 
 func (s *Store) ShareCapability(id string, now time.Time) (Share, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireLocked(now)
-	record, ok := s.shares[id]
-	if !ok || record.Status != shareStatusActive {
-		return Share{}, false
-	}
-	return publicShare(record, true), true
+	var (
+		share Share
+		found bool
+	)
+	s.withReadState(now, func() {
+		record, ok := s.shares[id]
+		if !ok || record.Status != shareStatusActive {
+			return
+		}
+		share = publicShare(record, true)
+		found = true
+	})
+	return share, found
 }
 
 func (s *Store) ShareByIdempotencyKey(key string, now time.Time) (Share, bool) {
@@ -226,32 +271,52 @@ func (s *Store) DeleteAllShares() error {
 }
 
 func (s *Store) PublicShare(token string, now time.Time) (Share, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireLocked(now)
-	for _, record := range s.shares {
-		if constantTokenEqual(record.Token, token) {
-			return publicShare(record, false), true
+	var (
+		share Share
+		found bool
+	)
+	s.withReadState(now, func() {
+		for _, record := range s.shares {
+			if constantTokenEqual(record.Token, token) {
+				share = publicShare(record, false)
+				found = true
+				return
+			}
 		}
-	}
-	return Share{}, false
+	})
+	return share, found
 }
 
 func (s *Store) SourceFile(token, fileID string, now time.Time) (string, File, string, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireLocked(now)
-	for _, record := range s.shares {
-		if !constantTokenEqual(record.Token, token) {
-			continue
-		}
-		for _, file := range record.Files {
-			if file.ID == fileID {
-				return record.ID, file.File, file.SourcePath, true
+	shareID, stored, ok := s.sourceFile(token, fileID, now)
+	if !ok {
+		return "", File{}, "", false
+	}
+	return shareID, stored.File, stored.SourcePath, true
+}
+
+func (s *Store) sourceFile(token, fileID string, now time.Time) (string, storedFile, bool) {
+	var (
+		shareID string
+		stored  storedFile
+		found   bool
+	)
+	s.withReadState(now, func() {
+		for _, record := range s.shares {
+			if !constantTokenEqual(record.Token, token) {
+				continue
+			}
+			for _, file := range record.Files {
+				if file.ID == fileID {
+					shareID = record.ID
+					stored = file
+					found = true
+					return
+				}
 			}
 		}
-	}
-	return "", File{}, "", false
+	})
+	return shareID, stored, found
 }
 
 func (s *Store) CreateReceiver(now time.Time) (Receiver, error) {
@@ -304,12 +369,14 @@ func (s *Store) ActiveReceiver(now time.Time) (Receiver, bool) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.expireLocked(now) {
-		_ = s.saveLocked()
-	}
-	return activeReceiverLocked(s.receivers, now)
+	var (
+		receiver Receiver
+		found    bool
+	)
+	s.withReadState(now, func() {
+		receiver, found = activeReceiverLocked(s.receivers, now)
+	})
+	return receiver, found
 }
 
 func newReceiver(now time.Time, ttl time.Duration) (Receiver, error) {
@@ -340,30 +407,34 @@ func activeReceiverLocked(receivers map[string]Receiver, now time.Time) (Receive
 }
 
 func (s *Store) ListReceivers(now time.Time) []Receiver {
-	s.mu.Lock()
-	s.expireLocked(now)
-	_ = s.saveLocked()
-	result := make([]Receiver, 0, len(s.receivers))
-	for _, receiver := range s.receivers {
-		copy := receiver
-		copy.Token = ""
-		result = append(result, copy)
-	}
-	s.mu.Unlock()
+	var result []Receiver
+	s.withReadState(now, func() {
+		result = make([]Receiver, 0, len(s.receivers))
+		for _, receiver := range s.receivers {
+			copy := receiver
+			copy.Token = ""
+			result = append(result, copy)
+		}
+	})
 	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
 	return result
 }
 
 func (s *Store) Receiver(token string, now time.Time) (Receiver, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.expireLocked(now)
-	for _, receiver := range s.receivers {
-		if constantTokenEqual(receiver.Token, token) && receiver.Status == shareStatusActive {
-			return receiver, true
+	var (
+		result Receiver
+		found  bool
+	)
+	s.withReadState(now, func() {
+		for _, receiver := range s.receivers {
+			if constantTokenEqual(receiver.Token, token) && receiver.Status == shareStatusActive {
+				result = receiver
+				found = true
+				return
+			}
 		}
-	}
-	return Receiver{}, false
+	})
+	return result, found
 }
 
 func (s *Store) ListReceives() []ReceiveRecord {
@@ -526,6 +597,7 @@ func (s *Store) ApproveUpload(id string, now time.Time) (Upload, error) {
 		upload.UpdatedAt = now
 		s.uploads[id] = upload
 		_ = s.saveLocked()
+		s.deleteUploadState(id)
 		return Upload{}, os.ErrNotExist
 	}
 	previous := upload
@@ -564,6 +636,7 @@ func (s *Store) RejectUpload(id string, now time.Time) (Upload, error) {
 		s.uploads[id] = previous
 		return Upload{}, err
 	}
+	s.deleteUploadState(id)
 	_ = os.Remove(s.partPath(id))
 	return upload, nil
 }
@@ -572,83 +645,115 @@ func (s *Store) Upload(id, token string, start, total int64, data []byte, now ti
 	if len(data) > maxUploadChunkSize {
 		return Upload{}, errors.New("upload chunk is too large")
 	}
+	return s.UploadStream(id, token, start, total, int64(len(data)), bytes.NewReader(data), now)
+}
+
+func (s *Store) UploadStream(id, token string, start, total, length int64, body io.Reader, now time.Time) (Upload, error) {
+	if length > maxUploadChunkSize {
+		return Upload{}, errors.New("upload chunk is too large")
+	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	upload, ok := s.uploads[id]
-	if !ok || upload.Status == uploadStatusFailed {
-		return Upload{}, os.ErrNotExist
-	}
-	if upload.Status == uploadStatusPending {
-		return Upload{}, errors.New("upload is waiting for approval")
-	}
-	if upload.Status == uploadStatusRejected {
-		return Upload{}, errors.New("upload was rejected")
-	}
-	if (upload.Status == uploadStatusActive || upload.Status == uploadStatusPending) && upload.CreatedAt.Add(s.cfg.UploadTTL).Before(now) {
-		upload.Status = uploadStatusFailed
-		upload.Error = "upload expired"
-		upload.UpdatedAt = now
-		s.uploads[id] = upload
-		_ = s.saveLocked()
-		return Upload{}, os.ErrNotExist
-	}
-	receiver, ok := s.receivers[upload.ReceiverID]
-	if !ok || !constantTokenEqual(receiver.Token, token) || receiver.ExpiresAt.Before(now) {
-		return Upload{}, os.ErrPermission
-	}
-	if total != upload.Size || start < 0 || start > total || int64(len(data)) == 0 || start+int64(len(data)) > total {
-		return Upload{}, errors.New("content range does not match upload")
-	}
-	end := start + int64(len(data))
-	if upload.Status == uploadStatusDone {
-		record, exists := s.receives[id]
-		if exists && end <= record.Size && sameFileBytes(record.Path, start, data) {
-			return upload, nil
+
+	ustate := s.getOrCreateUploadState(id)
+	ustate.mu.Lock()
+	defer ustate.mu.Unlock()
+
+	upload, receiveRecord, hasRecord, terminal, err := s.prepareUploadChunk(id, token, start, total, length, now)
+	if err != nil {
+		if terminal {
+			s.deleteUploadState(id)
 		}
-		return Upload{}, errors.New("replayed completed upload range conflicts with stored data")
+		return Upload{}, err
 	}
+
+	end := start + length
+	if upload.Status == uploadStatusDone {
+		defer s.deleteUploadState(id)
+		if !hasRecord || end > receiveRecord.Size {
+			return Upload{}, errors.New("replayed completed upload range conflicts with stored data")
+		}
+		matched, readErr := sameStreamBytes(receiveRecord.Path, start, length, body)
+		if readErr != nil {
+			return Upload{}, readErr
+		}
+		if !matched {
+			return Upload{}, errors.New("replayed completed upload range conflicts with stored data")
+		}
+		return upload, nil
+	}
+
 	partPath := s.partPath(id)
 	if start > upload.ReceivedBytes {
 		return Upload{}, fmt.Errorf("upload offset mismatch: expected %d", upload.ReceivedBytes)
 	}
 	if start < upload.ReceivedBytes {
-		if end > upload.ReceivedBytes || !sameFileBytes(partPath, start, data) {
+		if end > upload.ReceivedBytes {
 			return Upload{}, errors.New("replayed upload range conflicts with stored data")
 		}
-	} else {
-		file, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY, 0600)
-		if err != nil {
-			return Upload{}, fmt.Errorf("open upload part: %w", err)
+		matched, readErr := sameStreamBytes(partPath, start, length, body)
+		if readErr != nil {
+			return Upload{}, readErr
 		}
-		if _, err := file.Seek(start, io.SeekStart); err == nil {
-			_, err = file.Write(data)
+		if !matched {
+			return Upload{}, errors.New("replayed upload range conflicts with stored data")
 		}
-		closeErr := file.Close()
-		if err != nil {
-			return Upload{}, fmt.Errorf("write upload part: %w", err)
-		}
-		if closeErr != nil {
-			return Upload{}, fmt.Errorf("close upload part: %w", closeErr)
-		}
-		upload.ReceivedBytes = end
+		return s.touchUploadReplay(id, now)
 	}
-	upload.UpdatedAt = now
-	if upload.ReceivedBytes == upload.Size {
-		digest, err := fileSHA256(partPath)
-		if err != nil {
-			return Upload{}, err
+
+	if err := streamUploadChunk(partPath, start, length, body, ustate); err != nil {
+		return Upload{}, err
+	}
+
+	var digest string
+	if end == upload.Size {
+		if ustate.hash != nil && ustate.hashedTo == upload.Size {
+			digest = hex.EncodeToString(ustate.hash.Sum(nil))
+		} else {
+			var hashErr error
+			digest, hashErr = fileSHA256(partPath)
+			if hashErr != nil {
+				return Upload{}, hashErr
+			}
 		}
 		if upload.SHA256 != "" && !constantTokenEqual(upload.SHA256, digest) {
-			upload.Status = uploadStatusFailed
-			upload.Error = "sha256 mismatch"
-			s.uploads[id] = upload
-			_ = s.saveLocked()
+			s.mu.Lock()
+			if current, exists := s.uploads[id]; exists {
+				current.ReceivedBytes = end
+				current.Status = uploadStatusFailed
+				current.Error = "sha256 mismatch"
+				current.UpdatedAt = now
+				s.uploads[id] = current
+				_ = s.saveLocked()
+			}
+			s.mu.Unlock()
+			s.deleteUploadState(id)
 			return Upload{}, errors.New("uploaded file sha256 does not match metadata")
 		}
-		finalPath, err := s.nextAvailableReceivePathLocked(upload.Name)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.uploads[id]
+	if !ok {
+		s.deleteUploadState(id)
+		_ = os.Remove(partPath)
+		return Upload{}, os.ErrNotExist
+	}
+	if current.Status == uploadStatusRejected {
+		s.deleteUploadState(id)
+		_ = os.Remove(partPath)
+		return Upload{}, errors.New("upload was rejected")
+	}
+	if current.Status != uploadStatusActive {
+		s.deleteUploadState(id)
+		return Upload{}, os.ErrNotExist
+	}
+	current.ReceivedBytes = end
+	current.UpdatedAt = now
+	if end == current.Size {
+		finalPath, err := s.nextAvailableReceivePathLocked(current.Name)
 		if err != nil {
 			return Upload{}, err
 		}
@@ -656,15 +761,188 @@ func (s *Store) Upload(id, token string, start, total int64, data []byte, now ti
 			return Upload{}, fmt.Errorf("finalize upload: %w", err)
 		}
 		completed := now
-		upload.Status = uploadStatusDone
-		upload.CompletedAt = &completed
-		s.receives[id] = ReceiveRecord{ID: id, UploadID: id, SessionID: upload.SessionID, Name: upload.Name, Size: upload.Size, SHA256: digest, Path: finalPath, CreatedAt: upload.CreatedAt, CompletedAt: &completed}
+		current.Status = uploadStatusDone
+		current.CompletedAt = &completed
+		s.receives[id] = ReceiveRecord{
+			ID:          id,
+			UploadID:    id,
+			SessionID:   current.SessionID,
+			Name:        current.Name,
+			Size:        current.Size,
+			SHA256:      digest,
+			Path:        finalPath,
+			CreatedAt:   current.CreatedAt,
+			CompletedAt: &completed,
+		}
+		s.deleteUploadState(id)
 	}
+	s.uploads[id] = current
+	if err := s.saveLocked(); err != nil {
+		return Upload{}, err
+	}
+	return current, nil
+}
+
+func (s *Store) prepareUploadChunk(id, token string, start, total, length int64, now time.Time) (Upload, ReceiveRecord, bool, bool, error) {
+	s.mu.RLock()
+	upload, ok := s.uploads[id]
+	if !ok || upload.Status == uploadStatusFailed {
+		s.mu.RUnlock()
+		return Upload{}, ReceiveRecord{}, false, true, os.ErrNotExist
+	}
+	if upload.Status == uploadStatusPending {
+		s.mu.RUnlock()
+		return Upload{}, ReceiveRecord{}, false, false, errors.New("upload is waiting for approval")
+	}
+	if upload.Status == uploadStatusRejected {
+		s.mu.RUnlock()
+		return Upload{}, ReceiveRecord{}, false, true, errors.New("upload was rejected")
+	}
+	if upload.Status == uploadStatusActive && upload.CreatedAt.Add(s.cfg.UploadTTL).Before(now) {
+		s.mu.RUnlock()
+		s.mu.Lock()
+		upload, ok = s.uploads[id]
+		if ok && (upload.Status == uploadStatusActive || upload.Status == uploadStatusPending) && upload.CreatedAt.Add(s.cfg.UploadTTL).Before(now) {
+			upload.Status = uploadStatusFailed
+			upload.Error = "upload expired"
+			upload.UpdatedAt = now
+			s.uploads[id] = upload
+			_ = s.saveLocked()
+		}
+		s.mu.Unlock()
+		return Upload{}, ReceiveRecord{}, false, true, os.ErrNotExist
+	}
+	receiver, receiverOK := s.receivers[upload.ReceiverID]
+	if !receiverOK || !constantTokenEqual(receiver.Token, token) || receiver.ExpiresAt.Before(now) {
+		s.mu.RUnlock()
+		return Upload{}, ReceiveRecord{}, false, false, os.ErrPermission
+	}
+	if total != upload.Size || start < 0 || start > total || length <= 0 || start+length > total {
+		s.mu.RUnlock()
+		return Upload{}, ReceiveRecord{}, false, false, errors.New("content range does not match upload")
+	}
+	var (
+		record    ReceiveRecord
+		hasRecord bool
+	)
+	if upload.Status == uploadStatusDone {
+		record, hasRecord = s.receives[id]
+	}
+	s.mu.RUnlock()
+	return upload, record, hasRecord, false, nil
+}
+
+func (s *Store) touchUploadReplay(id string, now time.Time) (Upload, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	upload, ok := s.uploads[id]
+	if !ok || upload.Status == uploadStatusFailed {
+		return Upload{}, os.ErrNotExist
+	}
+	upload.UpdatedAt = now
 	s.uploads[id] = upload
 	if err := s.saveLocked(); err != nil {
 		return Upload{}, err
 	}
 	return upload, nil
+}
+
+func streamUploadChunk(partPath string, start, length int64, body io.Reader, ustate *uploadState) error {
+	if body == nil {
+		ustate.hash = nil
+		ustate.hashedTo = 0
+		return fmt.Errorf("%w: read upload chunk failed", errBadChunkBody)
+	}
+	file, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		ustate.hash = nil
+		ustate.hashedTo = 0
+		return fmt.Errorf("open upload part: %w", err)
+	}
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		ustate.hash = nil
+		ustate.hashedTo = 0
+		_ = file.Close()
+		return fmt.Errorf("write upload part: %w", err)
+	}
+
+	var chunkHash hash.Hash
+	if start == 0 {
+		ustate.hash = sha256.New()
+		ustate.hashedTo = 0
+		chunkHash = ustate.hash
+	} else if ustate.hash != nil && ustate.hashedTo == start {
+		chunkHash = ustate.hash
+	} else {
+		ustate.hash = nil
+		ustate.hashedTo = 0
+	}
+
+	bufPtr := copyBufferPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer copyBufferPool.Put(bufPtr)
+
+	remaining := length
+	for remaining > 0 {
+		toRead := int64(len(buf))
+		if remaining < toRead {
+			toRead = remaining
+		}
+		n, readErr := io.ReadFull(body, buf[:toRead])
+		if n > 0 {
+			if _, writeErr := file.Write(buf[:n]); writeErr != nil {
+				ustate.hash = nil
+				ustate.hashedTo = 0
+				_ = file.Truncate(start)
+				_ = file.Close()
+				return fmt.Errorf("write upload part: %w", writeErr)
+			}
+			if chunkHash != nil {
+				_, _ = chunkHash.Write(buf[:n])
+				ustate.hashedTo += int64(n)
+			}
+			remaining -= int64(n)
+		}
+		if readErr != nil {
+			ustate.hash = nil
+			ustate.hashedTo = 0
+			_ = file.Truncate(start)
+			_ = file.Close()
+			if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("%w: content range length does not match body", errBadChunkBody)
+			}
+			return fmt.Errorf("%w: read upload chunk failed: %v", errBadChunkBody, readErr)
+		}
+	}
+
+	var extra [1]byte
+	for {
+		n, extraErr := body.Read(extra[:])
+		if n > 0 {
+			ustate.hash = nil
+			ustate.hashedTo = 0
+			_ = file.Truncate(start)
+			_ = file.Close()
+			return fmt.Errorf("%w: content range length does not match body", errBadChunkBody)
+		}
+		if errors.Is(extraErr, io.EOF) {
+			break
+		}
+		if extraErr != nil {
+			ustate.hash = nil
+			ustate.hashedTo = 0
+			_ = file.Truncate(start)
+			_ = file.Close()
+			return fmt.Errorf("%w: read upload chunk failed: %v", errBadChunkBody, extraErr)
+		}
+	}
+
+	if closeErr := file.Close(); closeErr != nil {
+		ustate.hash = nil
+		ustate.hashedTo = 0
+		return fmt.Errorf("close upload part: %w", closeErr)
+	}
+	return nil
 }
 
 func (s *Store) GetUpload(id string) (Upload, bool) {
@@ -694,6 +972,7 @@ func (s *Store) GetUploadForToken(token, id string, now time.Time) (Upload, bool
 		upload.UpdatedAt = now
 		s.uploads[id] = upload
 		_ = s.saveLocked()
+		s.deleteUploadState(id)
 		return Upload{}, false
 	}
 	return upload, true
@@ -710,6 +989,7 @@ func (s *Store) DeleteReceive(id string) error {
 		_ = os.Remove(record.Path)
 	}
 	delete(s.receives, id)
+	s.deleteUploadState(record.UploadID)
 	return s.saveLocked()
 }
 
@@ -728,6 +1008,7 @@ func (s *Store) ClearReceives() error {
 		s.uploads = previousUploads
 		return err
 	}
+	s.clearUploadStates()
 	for id, upload := range previousUploads {
 		if upload.Status != uploadStatusDone {
 			_ = os.Remove(s.partPath(id))
@@ -736,25 +1017,106 @@ func (s *Store) ClearReceives() error {
 	return nil
 }
 
+func (s *Store) withReadState(now time.Time, fn func()) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if s.tryReadState(now, fn) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expireLocked(now) {
+		_ = s.saveLocked()
+	}
+	fn()
+}
+
+func (s *Store) tryReadState(now time.Time, fn func()) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.hasExpiredLocked(now) {
+		return false
+	}
+	fn()
+	return true
+}
+
+func (s *Store) hasExpiredLocked(now time.Time) bool {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	for _, share := range s.shares {
+		if !share.ExpiresAt.After(now) && share.Status == shareStatusActive {
+			return true
+		}
+		if share.Status == shareStatusExpired && hasOwnedFiles(share) {
+			return true
+		}
+	}
+	for _, receiver := range s.receivers {
+		if !receiver.ExpiresAt.After(now) && receiver.Status == shareStatusActive {
+			return true
+		}
+	}
+	for _, upload := range s.uploads {
+		if (upload.Status == uploadStatusActive || upload.Status == uploadStatusPending) && upload.CreatedAt.Add(s.cfg.UploadTTL).Before(now) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) getOrCreateUploadState(id string) *uploadState {
+	s.uploadStatesMu.Lock()
+	defer s.uploadStatesMu.Unlock()
+	if s.uploadStates == nil {
+		s.uploadStates = make(map[string]*uploadState)
+	}
+	state, ok := s.uploadStates[id]
+	if !ok {
+		state = &uploadState{}
+		s.uploadStates[id] = state
+	}
+	return state
+}
+
+func (s *Store) deleteUploadState(id string) {
+	if id == "" {
+		return
+	}
+	s.uploadStatesMu.Lock()
+	delete(s.uploadStates, id)
+	s.uploadStatesMu.Unlock()
+}
+
+func (s *Store) clearUploadStates() {
+	s.uploadStatesMu.Lock()
+	s.uploadStates = make(map[string]*uploadState)
+	s.uploadStatesMu.Unlock()
+}
+
 func (s *Store) expireLocked(now time.Time) bool {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	changed := false
 	for id, share := range s.shares {
+		shareChanged := false
 		if !share.ExpiresAt.After(now) && share.Status == shareStatusActive {
 			share.Status = shareStatusExpired
-			changed = true
+			shareChanged = true
 		}
 		if share.Status == shareStatusExpired {
 			hadOwnedFiles := hasOwnedFiles(share)
 			_ = s.cleanupOwnedShareLocked(&share)
 			if hadOwnedFiles && !hasOwnedFiles(share) {
-				changed = true
+				shareChanged = true
 			}
 		}
-		if changed {
+		if shareChanged {
 			s.shares[id] = share
+			changed = true
 		}
 	}
 	for id, receiver := range s.receivers {
@@ -770,6 +1132,7 @@ func (s *Store) expireLocked(now time.Time) bool {
 			upload.Error = "upload expired"
 			upload.UpdatedAt = now
 			s.uploads[id] = upload
+			s.deleteUploadState(id)
 			changed = true
 		}
 	}
@@ -1341,9 +1704,25 @@ func inspectSource(rawPath string, maxBytes int64) (string, storedFile, error) {
 	if err != nil {
 		return "", storedFile{}, err
 	}
-	digest, err := fileSHA256(abs)
+	file, err := os.Open(abs)
+	if err != nil {
+		return "", storedFile{}, fmt.Errorf("open source file: %w", err)
+	}
+	defer file.Close()
+	openedInfo, err := file.Stat()
+	if err != nil || !openedInfo.Mode().IsRegular() || openedInfo.Size() != info.Size() {
+		return "", storedFile{}, errors.New("source file changed during inspection")
+	}
+	digest, err := hashOpenFile(file)
 	if err != nil {
 		return "", storedFile{}, fmt.Errorf("hash source file: %w", err)
+	}
+	quickDigest := digest
+	if openedInfo.Size() > quickDigestFullThreshold {
+		quickDigest, err = quickDigestOpenFile(file, openedInfo.Size())
+		if err != nil {
+			return "", storedFile{}, fmt.Errorf("quick digest source file: %w", err)
+		}
 	}
 	id, err := randomID()
 	if err != nil {
@@ -1352,20 +1731,20 @@ func inspectSource(rawPath string, maxBytes int64) (string, storedFile, error) {
 	name := filepath.Base(abs)
 	mimeType := mime.TypeByExtension(filepath.Ext(name))
 	if mimeType == "" {
-		file, openErr := os.Open(abs)
-		if openErr == nil {
-			buffer := make([]byte, 512)
-			n, readErr := file.Read(buffer)
-			_ = file.Close()
-			if readErr == nil || readErr == io.EOF {
-				mimeType = http.DetectContentType(buffer[:n])
-			}
+		var buffer [512]byte
+		n, readErr := file.ReadAt(buffer[:], 0)
+		if readErr == nil || errors.Is(readErr, io.EOF) {
+			mimeType = http.DetectContentType(buffer[:n])
 		}
 	}
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	return abs, storedFile{File: File{ID: id, Name: name, Size: info.Size(), MIMEType: mimeType, SHA256: digest}}, nil
+	return abs, storedFile{
+		File:            File{ID: id, Name: name, Size: openedInfo.Size(), MIMEType: mimeType, SHA256: digest},
+		ModTimeUnixNano: openedInfo.ModTime().UnixNano(),
+		QuickDigest:     quickDigest,
+	}, nil
 }
 
 func safeName(name string) (string, error) {
@@ -1376,20 +1755,63 @@ func safeName(name string) (string, error) {
 	return name, nil
 }
 
-func sameFileBytes(path string, offset int64, expected []byte) bool {
+func sameStreamBytes(path string, offset, length int64, body io.Reader) (bool, error) {
+	if body == nil {
+		return false, fmt.Errorf("%w: read upload chunk failed", errBadChunkBody)
+	}
 	file, err := os.Open(path)
-	if err != nil {
-		return false
+	var seekErr error
+	if err == nil {
+		defer file.Close()
+		_, seekErr = file.Seek(offset, io.SeekStart)
 	}
-	defer file.Close()
-	if _, err := file.Seek(offset, io.SeekStart); err != nil {
-		return false
+	matched := err == nil && seekErr == nil
+
+	bodyBufPtr := copyBufferPool.Get().(*[]byte)
+	bodyBuf := *bodyBufPtr
+	defer copyBufferPool.Put(bodyBufPtr)
+
+	fileBufPtr := copyBufferPool.Get().(*[]byte)
+	fileBuf := *fileBufPtr
+	defer copyBufferPool.Put(fileBufPtr)
+
+	remaining := length
+	for remaining > 0 {
+		toRead := int64(len(bodyBuf))
+		if remaining < toRead {
+			toRead = remaining
+		}
+		n, readErr := io.ReadFull(body, bodyBuf[:toRead])
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+				return false, fmt.Errorf("%w: content range length does not match body", errBadChunkBody)
+			}
+			return false, fmt.Errorf("%w: read upload chunk failed: %v", errBadChunkBody, readErr)
+		}
+		if matched {
+			if _, fErr := io.ReadFull(file, fileBuf[:n]); fErr != nil {
+				matched = false
+			} else if subtle.ConstantTimeCompare(fileBuf[:n], bodyBuf[:n]) != 1 {
+				matched = false
+			}
+		}
+		remaining -= int64(n)
 	}
-	actual := make([]byte, len(expected))
-	if _, err := io.ReadFull(file, actual); err != nil {
-		return false
+
+	var extra [1]byte
+	for {
+		n, extraErr := body.Read(extra[:])
+		if n > 0 {
+			return false, fmt.Errorf("%w: content range length does not match body", errBadChunkBody)
+		}
+		if errors.Is(extraErr, io.EOF) {
+			break
+		}
+		if extraErr != nil {
+			return false, fmt.Errorf("%w: read upload chunk failed: %v", errBadChunkBody, extraErr)
+		}
 	}
-	return constantTokenEqual(string(actual), string(expected))
+	return matched, nil
 }
 
 func fileSHA256(path string) (string, error) {
@@ -1405,14 +1827,52 @@ func hashOpenFile(file *os.File) (string, error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
+	bufPtr := copyBufferPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer copyBufferPool.Put(bufPtr)
+
 	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	if _, err := io.CopyBuffer(hash, file, buf); err != nil {
 		return "", err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func quickDigestOpenFile(file *os.File, size int64) (string, error) {
+	if size <= quickDigestFullThreshold {
+		return hashOpenFile(file)
+	}
+	bufPtr := copyBufferPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer copyBufferPool.Put(bufPtr)
+
+	h := sha256.New()
+	var header [16]byte
+	_, _ = h.Write([]byte("localbridge-quick-v1:"))
+	binary.LittleEndian.PutUint64(header[:8], uint64(size))
+	_, _ = h.Write(header[:8])
+
+	offsets := [3]int64{
+		0,
+		(size - quickDigestChunkBytes) / 2,
+		size - quickDigestChunkBytes,
+	}
+	for _, offset := range offsets {
+		binary.LittleEndian.PutUint64(header[:8], uint64(offset))
+		binary.LittleEndian.PutUint64(header[8:16], uint64(quickDigestChunkBytes))
+		_, _ = h.Write(header[:16])
+		if _, err := io.ReadFull(io.NewSectionReader(file, offset, quickDigestChunkBytes), buf[:quickDigestChunkBytes]); err != nil {
+			return "", err
+		}
+		_, _ = h.Write(buf[:quickDigestChunkBytes])
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func randomID() (string, error) {
