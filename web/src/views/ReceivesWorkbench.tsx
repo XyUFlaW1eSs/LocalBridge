@@ -1,5 +1,4 @@
 import { useMemo, useState } from 'preact/hooks';
-import type { ToolViewProps } from '../registry';
 import {
   approveUpload,
   clearAllReceives,
@@ -7,6 +6,14 @@ import {
   rejectUpload,
 } from '../api/client';
 import { t } from '../i18n/translations';
+import type {
+  ConfirmDialogOptions,
+  Locale,
+  QRPayload,
+  ReceiveRecord,
+  ReceiverInfo,
+  UploadRecord,
+} from '../types';
 import {
   copyText,
   formatBytes,
@@ -16,6 +23,19 @@ import {
   statusTone,
 } from '../utils/format';
 import { Icon } from '../components/Icons';
+
+export interface ReceivesWorkbenchProps {
+  locale: Locale;
+  receives: ReceiveRecord[];
+  uploads: UploadRecord[];
+  receiver: ReceiverInfo | null;
+  receiveQR: QRPayload | null;
+  getQrStamp: (url: string) => number;
+  notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
+  openConfirm: (options: ConfirmDialogOptions) => void;
+  refreshAll: () => Promise<void>;
+  onReceivesCleared: () => void;
+}
 
 export function ReceivesWorkbench({
   locale,
@@ -28,7 +48,7 @@ export function ReceivesWorkbench({
   openConfirm,
   refreshAll,
   onReceivesCleared,
-}: ToolViewProps) {
+}: ReceivesWorkbenchProps) {
   const [openSessionId, setOpenSessionId] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const [busyUploadId, setBusyUploadId] = useState<string | null>(null);

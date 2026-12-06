@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { ToolViewProps } from '../registry';
 import { clearAllShares, deleteShare, uploadBrowserShare } from '../api/client';
 import { t } from '../i18n/translations';
+import type { ConfirmDialogOptions, Locale, QRPayload, ShareItem } from '../types';
 import {
   copyText,
   formatBytes,
@@ -13,10 +13,26 @@ import {
 } from '../utils/format';
 import { Icon } from '../components/Icons';
 
+export interface SharesWorkbenchProps {
+  locale: Locale;
+  lanBaseURL: string;
+  lanNotice: string;
+  shares: ShareItem[];
+  shareQRs: Record<string, QRPayload>;
+  getQrStamp: (url: string) => number;
+  notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
+  openConfirm: (options: ConfirmDialogOptions) => void;
+  ensureShareQR: (shareId: string) => Promise<QRPayload | null>;
+  onShareCreated: (share: ShareItem) => Promise<void>;
+  onShareDeleted: (shareId: string) => void;
+  onSharesCleared: () => void;
+}
+
 export function SharesWorkbench({
   locale,
+  lanBaseURL,
+  lanNotice,
   shares,
-  settings,
   shareQRs,
   getQrStamp,
   notify,
@@ -25,7 +41,7 @@ export function SharesWorkbench({
   onShareCreated,
   onShareDeleted,
   onSharesCleared,
-}: ToolViewProps) {
+}: SharesWorkbenchProps) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -33,8 +49,7 @@ export function SharesWorkbench({
   const [showSha, setShowSha] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const lanBase = settings?.lan_base_url || '';
-  const lanNotice = settings?.lan_address_notice || '';
+  const lanBase = lanBaseURL || '';
   const lanUsable = Boolean(lanBase);
 
   // Auto-select first share when current selection disappears or on first load

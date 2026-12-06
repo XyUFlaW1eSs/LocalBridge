@@ -2,17 +2,11 @@ import type { ComponentType } from 'preact';
 import type { IconName } from './components/Icons';
 import type { TranslationKey } from './i18n/translations';
 import type {
-  ClipboardStatusState,
   ConfirmDialogOptions,
+  ConnectionState,
   Locale,
-  QRPayload,
-  ReceiveRecord,
-  ReceiverInfo,
   RouteHash,
-  SettingsPayload,
   SettingsView,
-  ShareItem,
-  UploadRecord,
 } from './types';
 
 export interface ToolBadgeContext {
@@ -24,30 +18,14 @@ export interface ToolBadgeContext {
 export interface ToolViewProps {
   routeHash: RouteHash;
   locale: Locale;
-  shares: ShareItem[];
-  receives: ReceiveRecord[];
-  uploads: UploadRecord[];
-  settings: SettingsView | null;
-  receiver: ReceiverInfo | null;
-  receiveQR: QRPayload | null;
-  shareQRs: Record<string, QRPayload>;
-  clipboardStatus: ClipboardStatusState;
-  getQrStamp: (url: string) => number;
+  lanBaseURL: string;
+  settingsRevision: number;
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
   openConfirm: (options: ConfirmDialogOptions) => void;
-  refreshAll: () => Promise<void>;
-  refreshClipboardStatus: () => Promise<void>;
-  ensureShareQR: (shareId: string) => Promise<QRPayload | null>;
-  onShareCreated: (share: ShareItem) => Promise<void>;
-  onShareDeleted: (shareId: string) => void;
-  onSharesCleared: () => void;
-  onReceivesCleared: () => void;
-  onApplyRuntimeSettings: (payload: SettingsPayload) => Promise<void>;
-  onSaveSettings: (payload: SettingsPayload) => Promise<void>;
-  onDiscardSettings: () => Promise<void>;
-  onResetSettings: () => Promise<void>;
-  settingsBusy: boolean;
   onNavigate: (hash: RouteHash) => void;
+  onBadgeChange: (patch: Partial<ToolBadgeContext>) => void;
+  onConnectionChange: (state: ConnectionState) => void;
+  onSettingsSynced: (settings: SettingsView) => void;
 }
 
 export interface ToolSubView {

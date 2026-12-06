@@ -1,6 +1,17 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type Locale = 'zh-CN' | 'en';
 export type RouteHash = 'shares' | 'receives' | 'clipboard' | 'settings';
+export type ConnectionState = 'connecting' | 'connected' | 'error';
+export type TrayMemoryMode = 'hide' | 'delayed_release' | 'immediate_release';
+
+export const DEFAULT_TRAY_MEMORY_MODE: TrayMemoryMode = 'delayed_release';
+
+export function normalizeTrayMemoryMode(value?: string | null): TrayMemoryMode {
+  if (value === 'hide' || value === 'delayed_release' || value === 'immediate_release') {
+    return value;
+  }
+  return DEFAULT_TRAY_MEMORY_MODE;
+}
 
 export interface FileEntry {
   id: string;
@@ -85,6 +96,7 @@ export interface SettingsPayload {
   version: number;
   auto_start: boolean;
   minimize_to_tray: boolean;
+  tray_memory_mode: TrayMemoryMode;
   explorer_context_menu: boolean;
   auto_accept: boolean;
   notification_sound: boolean;

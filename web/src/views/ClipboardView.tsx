@@ -1,21 +1,47 @@
-import { useEffect } from 'preact/hooks';
+import { useCallback, useEffect, useState } from 'preact/hooks';
+import { ApiError, fetchClipboardStatus } from '../api/client';
 import type { ToolViewProps } from '../registry';
+import type { ClipboardStatusState } from '../types';
 import { t } from '../i18n/translations';
 import { copyText } from '../utils/format';
 import { Icon } from '../components/Icons';
 
 export default function ClipboardView({
   locale,
-  settings,
-  clipboardStatus,
-  refreshClipboardStatus,
+  lanBaseURL,
   notify,
+  onConnectionChange,
 }: ToolViewProps) {
+  const [clipboardStatus, setClipboardStatus] = useState<ClipboardStatusState>({
+    state: 'loading',
+  });
+
+  const refreshClipboardStatus = useCallback(async () => {
+    try {
+      const data = await fetchClipboardStatus();
+      setClipboardStatus({ state: 'ready', data });
+      onConnectionChange('connected');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setClipboardStatus({ state: 'unauthorized', error: err.message });
+        onConnectionChange('connected');
+      } else {
+        setClipboardStatus({
+          state: 'unavailable',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        if (!(err instanceof ApiError)) {
+          onConnectionChange('error');
+        }
+      }
+    }
+  }, [onConnectionChange]);
+
   useEffect(() => {
     void refreshClipboardStatus();
   }, [refreshClipboardStatus]);
 
-  const lanBase = settings?.lan_base_url || '';
+  const lanBase = lanBaseURL || '';
   const displayBase = lanBase || 'http://<lan-ip>:<port>';
   const pushEndpoint = `${displayBase}/api/v1/clipboard`;
   const pullEndpoint = `${displayBase}/api/v1/clipboard/latest`;

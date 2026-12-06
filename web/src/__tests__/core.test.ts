@@ -10,7 +10,13 @@ import {
   normalizeRouteHash,
   resolveToolForHash,
   TOOL_REGISTRY,
+  type ToolBadgeContext,
+  type ToolViewProps,
 } from '../registry';
+import {
+  buildSettingsPayload,
+  TRAY_MEMORY_MODE_OPTIONS,
+} from '../views/SettingsView';
 import {
   formatBytes,
   groupReceiveSessions,
@@ -23,7 +29,14 @@ import {
   isDesktopHost,
   shouldIgnoreDragTarget,
 } from '../utils/desktop';
-import type { ReceiveRecord, ShareItem, UploadRecord } from '../types';
+import {
+  DEFAULT_TRAY_MEMORY_MODE,
+  normalizeTrayMemoryMode,
+  type ReceiveRecord,
+  type SettingsView as SettingsViewData,
+  type ShareItem,
+  type UploadRecord,
+} from '../types';
 
 describe('i18n translations and persistence', () => {
   it('provides bilingual translations and parameter interpolation', () => {
@@ -172,6 +185,114 @@ describe('tool module registry and hash routing', () => {
     expect(resolveToolForHash('receives').id).toBe('file-transfer');
     expect(resolveToolForHash('clipboard').id).toBe('clipboard');
     expect(resolveToolForHash('settings').id).toBe('settings');
+  });
+
+  it('computes navigation and sub-view badges from shell ToolBadgeContext', () => {
+    const fileTool = resolveToolForHash('shares');
+    const clipboardTool = resolveToolForHash('clipboard');
+    const settingsTool = resolveToolForHash('settings');
+
+    const emptyCtx: ToolBadgeContext = {
+      pendingApprovals: 0,
+      activeTransfers: 0,
+      hasUnsavedSettings: false,
+    };
+    const activeCtx: ToolBadgeContext = {
+      pendingApprovals: 3,
+      activeTransfers: 1,
+      hasUnsavedSettings: true,
+    };
+
+    expect(fileTool.badgeCount?.(emptyCtx)).toBe(0);
+    expect(fileTool.badgeCount?.(activeCtx)).toBe(3);
+    expect(fileTool.subViews?.find((s) => s.id === 'receives')?.badgeCount?.(activeCtx)).toBe(3);
+    expect(clipboardTool.badgeCount).toBeUndefined();
+    expect(settingsTool.badgeCount?.(emptyCtx)).toBe(0);
+    expect(settingsTool.badgeCount?.(activeCtx)).toBe(1);
+  });
+
+  it('keeps ToolViewProps aligned with the thin shell contract', () => {
+    const shellProps: ToolViewProps = {
+      routeHash: 'shares',
+      locale: 'zh-CN',
+      lanBaseURL: 'http://192.168.1.10:8080',
+      settingsRevision: 1,
+      notify: () => {},
+      openConfirm: () => {},
+      onNavigate: () => {},
+      onBadgeChange: () => {},
+      onConnectionChange: () => {},
+      onSettingsSynced: () => {},
+    };
+    expect(Object.keys(shellProps).sort()).toEqual([
+      'lanBaseURL',
+      'locale',
+      'notify',
+      'onBadgeChange',
+      'onConnectionChange',
+      'onNavigate',
+      'onSettingsSynced',
+      'openConfirm',
+      'routeHash',
+      'settingsRevision',
+    ]);
+  });
+});
+
+describe('tray_memory_mode settings handling and translations', () => {
+  it('normalizes tray_memory_mode with delayed_release as default', () => {
+    expect(DEFAULT_TRAY_MEMORY_MODE).toBe('delayed_release');
+    expect(normalizeTrayMemoryMode('hide')).toBe('hide');
+    expect(normalizeTrayMemoryMode('delayed_release')).toBe('delayed_release');
+    expect(normalizeTrayMemoryMode('immediate_release')).toBe('immediate_release');
+    expect(normalizeTrayMemoryMode(undefined)).toBe('delayed_release');
+    expect(normalizeTrayMemoryMode('')).toBe('delayed_release');
+    expect(normalizeTrayMemoryMode('unknown_mode')).toBe('delayed_release');
+  });
+
+  it('builds settings payloads with tray_memory_mode fallback and overrides', () => {
+    const legacySettings = {
+      version: 1,
+      auto_start: true,
+      minimize_to_tray: true,
+      explorer_context_menu: false,
+      auto_accept: false,
+      notification_sound: true,
+      send_sound: true,
+      receive_sound: true,
+      lan_address: '192.168.1.20',
+      has_unsaved_changes: false,
+      configured_lan_address: '192.168.1.20',
+      lan_address_candidates: [],
+      lan_address_available: true,
+      lan_address_valid: true,
+      lan_selection_state: 'selected',
+    } as unknown as SettingsViewData;
+
+    expect(buildSettingsPayload(legacySettings).tray_memory_mode).toBe('delayed_release');
+    expect(
+      buildSettingsPayload(legacySettings, { tray_memory_mode: 'immediate_release' })
+        .tray_memory_mode
+    ).toBe('immediate_release');
+    expect(
+      buildSettingsPayload({ ...legacySettings, tray_memory_mode: 'hide' }).tray_memory_mode
+    ).toBe('hide');
+  });
+
+  it('exposes all three tray memory options with bilingual labels and descriptions', () => {
+    expect(TRAY_MEMORY_MODE_OPTIONS.map((opt) => opt.value)).toEqual([
+      'hide',
+      'delayed_release',
+      'immediate_release',
+    ]);
+    expect(t('zh-CN', 'settingTrayMemoryMode')).toBeTruthy();
+    expect(t('zh-CN', 'settingTrayMemoryModeDesc')).toContain('60');
+    expect(t('en', 'settingTrayMemoryMode')).toBeTruthy();
+    expect(t('en', 'settingTrayMemoryModeDesc')).toContain('60s');
+    for (const opt of TRAY_MEMORY_MODE_OPTIONS) {
+      expect(t('zh-CN', opt.labelKey)).toBeTruthy();
+      expect(t('en', opt.labelKey)).toBeTruthy();
+    }
   });
 });
 

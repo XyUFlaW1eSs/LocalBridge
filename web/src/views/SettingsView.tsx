@@ -1,5 +1,19 @@
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import {
+  ApiError,
+  applyRuntimeSettings as apiApplyRuntimeSettings,
+  discardRuntimeSettings as apiDiscardRuntimeSettings,
+  fetchSettings,
+  resetRuntimeSettings as apiResetRuntimeSettings,
+  saveSettings as apiSaveSettings,
+} from '../api/client';
 import type { ToolViewProps } from '../registry';
-import type { SettingsPayload, SettingsView as SettingsViewData } from '../types';
+import {
+  normalizeTrayMemoryMode,
+  type SettingsPayload,
+  type SettingsView as SettingsViewData,
+  type TrayMemoryMode,
+} from '../types';
 import type { TranslationKey } from '../i18n/translations';
 import { t } from '../i18n/translations';
 import { Icon } from '../components/Icons';
@@ -19,18 +33,30 @@ interface SettingToggleSpec {
   descKey: TranslationKey;
 }
 
-const DESKTOP_SETTINGS: SettingToggleSpec[] = [
+const DESKTOP_TOGGLES_BEFORE_TRAY_MODE: SettingToggleSpec[] = [
   { key: 'auto_start', labelKey: 'settingAutoStart', descKey: 'settingAutoStartDesc' },
   {
     key: 'minimize_to_tray',
     labelKey: 'settingMinimizeToTray',
     descKey: 'settingMinimizeToTrayDesc',
   },
+];
+
+const DESKTOP_TOGGLES_AFTER_TRAY_MODE: SettingToggleSpec[] = [
   {
     key: 'explorer_context_menu',
     labelKey: 'settingExplorerMenu',
     descKey: 'settingExplorerMenuDesc',
   },
+];
+
+export const TRAY_MEMORY_MODE_OPTIONS: ReadonlyArray<{
+  value: TrayMemoryMode;
+  labelKey: TranslationKey;
+}> = [
+  { value: 'hide', labelKey: 'trayMemoryModeHide' },
+  { value: 'delayed_release', labelKey: 'trayMemoryModeDelayedRelease' },
+  { value: 'immediate_release', labelKey: 'trayMemoryModeImmediateRelease' },
 ];
 
 const TRANSFER_SETTINGS: SettingToggleSpec[] = [
@@ -44,7 +70,7 @@ const TRANSFER_SETTINGS: SettingToggleSpec[] = [
   { key: 'receive_sound', labelKey: 'settingReceiveSound', descKey: 'settingReceiveSoundDesc' },
 ];
 
-function buildPayload(
+export function buildSettingsPayload(
   current: SettingsViewData | null,
   overrides: Partial<SettingsPayload> = {}
 ): SettingsPayload {
@@ -52,6 +78,7 @@ function buildPayload(
     version: 1,
     auto_start: Boolean(current?.auto_start),
     minimize_to_tray: Boolean(current?.minimize_to_tray),
+    tray_memory_mode: normalizeTrayMemoryMode(current?.tray_memory_mode),
     explorer_context_menu: Boolean(current?.explorer_context_menu),
     auto_accept: Boolean(current?.auto_accept),
     notification_sound: Boolean(current?.notification_sound),
@@ -64,14 +91,78 @@ function buildPayload(
 
 export default function SettingsView({
   locale,
-  settings,
-  settingsBusy,
+  notify,
   openConfirm,
-  onApplyRuntimeSettings,
-  onSaveSettings,
-  onDiscardSettings,
-  onResetSettings,
+  onBadgeChange,
+  onConnectionChange,
+  onSettingsSynced,
 }: ToolViewProps) {
+  const [settings, setSettings] = useState<SettingsViewData | null>(null);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const settingsBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void (async () => {
+      try {
+        const res = await fetchSettings();
+        if (!mountedRef.current) return;
+        setSettings(res);
+        onBadgeChange({ hasUnsavedSettings: Boolean(res.has_unsaved_changes) });
+        onConnectionChange('connected');
+        onSettingsSynced(res);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        onConnectionChange('error');
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      }
+    })();
+
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [notify, onBadgeChange, onConnectionChange, onSettingsSynced]);
+
+  const applyUpdatedSettings = useCallback(
+    (updated: SettingsViewData, message: string) => {
+      setSettings(updated);
+      onBadgeChange({ hasUnsavedSettings: Boolean(updated.has_unsaved_changes) });
+      onConnectionChange('connected');
+      onSettingsSynced(updated);
+      notify(message, 'success');
+    },
+    [notify, onBadgeChange, onConnectionChange, onSettingsSynced]
+  );
+
+  const runSettingsAction = useCallback(
+    async (
+      action: () => Promise<SettingsViewData>,
+      resolveMessage: (updated: SettingsViewData) => string
+    ) => {
+      if (settingsBusyRef.current) return;
+      settingsBusyRef.current = true;
+      setSettingsBusy(true);
+      try {
+        const updated = await action();
+        if (!mountedRef.current) return;
+        applyUpdatedSettings(updated, resolveMessage(updated));
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (!(err instanceof ApiError)) {
+          onConnectionChange('error');
+        }
+        notify(err instanceof Error ? err.message : String(err), 'error');
+      } finally {
+        settingsBusyRef.current = false;
+        if (mountedRef.current) {
+          setSettingsBusy(false);
+        }
+      }
+    },
+    [applyUpdatedSettings, notify, onConnectionChange]
+  );
+
   const configured = settings?.configured_lan_address ?? settings?.lan_address ?? '';
   const effective = settings?.effective_lan_address || '';
   const unsaved = Boolean(settings?.has_unsaved_changes);
@@ -79,28 +170,59 @@ export default function SettingsView({
   const hasConfigured = candidates.some((c) => c.address === configured);
   const isStale = Boolean(configured && !hasConfigured);
   const lanAvailable = Boolean(settings?.lan_address_available);
+  const trayMemoryMode = normalizeTrayMemoryMode(settings?.tray_memory_mode);
+  const controlsDisabled = settingsBusy || !settings;
 
   const handleToggleChange = (key: BooleanSettingKey, checked: boolean) => {
-    void onApplyRuntimeSettings(buildPayload(settings, { [key]: checked }));
+    void runSettingsAction(
+      () => apiApplyRuntimeSettings(buildSettingsPayload(settings, { [key]: checked })),
+      (updated) =>
+        t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
+    );
+  };
+
+  const handleTrayMemoryModeChange = (mode: TrayMemoryMode) => {
+    void runSettingsAction(
+      () => apiApplyRuntimeSettings(buildSettingsPayload(settings, { tray_memory_mode: mode })),
+      (updated) =>
+        t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
+    );
   };
 
   const handleLanChange = (value: string) => {
-    void onApplyRuntimeSettings(buildPayload(settings, { lan_address: value }));
+    void runSettingsAction(
+      () => apiApplyRuntimeSettings(buildSettingsPayload(settings, { lan_address: value })),
+      (updated) =>
+        t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
+    );
   };
 
   const handleSave = () => {
-    void onSaveSettings(buildPayload(settings));
+    void runSettingsAction(
+      () => apiSaveSettings(buildSettingsPayload(settings)),
+      () => t(locale, 'settingsSaved')
+    );
+  };
+
+  const handleDiscard = () => {
+    void runSettingsAction(
+      () => apiDiscardRuntimeSettings(),
+      () => t(locale, 'settingsDiscarded')
+    );
   };
 
   const handleReset = () => {
-    if (settingsBusy) return;
+    if (controlsDisabled) return;
     openConfirm({
       title: t(locale, 'settingsResetModalTitle'),
       description: t(locale, 'settingsResetModalDesc'),
       confirmLabel: t(locale, 'settingsResetModalConfirm'),
       tone: 'danger',
       onConfirm: async () => {
-        await onResetSettings();
+        await runSettingsAction(
+          () => apiResetRuntimeSettings(),
+          () => t(locale, 'settingsResetApplied')
+        );
       },
     });
   };
@@ -121,7 +243,7 @@ export default function SettingsView({
             type="checkbox"
             data-setting={spec.key}
             checked={checked}
-            disabled={settingsBusy}
+            disabled={controlsDisabled}
             onChange={(e) => handleToggleChange(spec.key, e.currentTarget.checked)}
           />
           <span class="slider" />
@@ -165,7 +287,7 @@ export default function SettingsView({
               id="lan-address"
               class="address-select"
               value={configured}
-              disabled={settingsBusy || !lanAvailable}
+              disabled={controlsDisabled || !lanAvailable}
               onChange={(e) => handleLanChange(e.currentTarget.value)}
             >
               <option value="">
@@ -193,7 +315,32 @@ export default function SettingsView({
       <section class="settings-group">
         <h2 class="group-heading">{t(locale, 'settingsGroupDesktop')}</h2>
         <div class="glass-card settings-card">
-          {DESKTOP_SETTINGS.map(renderToggleRow)}
+          {DESKTOP_TOGGLES_BEFORE_TRAY_MODE.map(renderToggleRow)}
+          <div class="setting-row setting-row-select">
+            <div class="setting-copy">
+              <label class="setting-name" for="setting-tray_memory_mode">
+                {t(locale, 'settingTrayMemoryMode')}
+              </label>
+              <div class="setting-desc">{t(locale, 'settingTrayMemoryModeDesc')}</div>
+            </div>
+            <select
+              id="setting-tray_memory_mode"
+              class="address-select"
+              data-setting="tray_memory_mode"
+              value={trayMemoryMode}
+              disabled={controlsDisabled}
+              onChange={(e) =>
+                handleTrayMemoryModeChange(normalizeTrayMemoryMode(e.currentTarget.value))
+              }
+            >
+              {TRAY_MEMORY_MODE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {t(locale, opt.labelKey)}
+                </option>
+              ))}
+            </select>
+          </div>
+          {DESKTOP_TOGGLES_AFTER_TRAY_MODE.map(renderToggleRow)}
         </div>
       </section>
 
@@ -209,7 +356,7 @@ export default function SettingsView({
           id="save-settings"
           type="button"
           class="btn btn-primary"
-          disabled={settingsBusy}
+          disabled={controlsDisabled}
           onClick={handleSave}
         >
           {t(locale, 'settingsSave')}
@@ -219,8 +366,8 @@ export default function SettingsView({
             id="discard-settings"
             type="button"
             class="btn btn-secondary"
-            disabled={settingsBusy}
-            onClick={() => void onDiscardSettings()}
+            disabled={controlsDisabled}
+            onClick={handleDiscard}
           >
             {t(locale, 'settingsDiscard')}
           </button>
@@ -229,7 +376,7 @@ export default function SettingsView({
           id="reset-settings"
           type="button"
           class="btn btn-danger-ghost"
-          disabled={settingsBusy}
+          disabled={controlsDisabled}
           onClick={handleReset}
         >
           {t(locale, 'settingsReset')}

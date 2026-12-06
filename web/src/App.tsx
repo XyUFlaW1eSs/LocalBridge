@@ -1,35 +1,11 @@
 import type { ComponentType, JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { fetchReceives, fetchSettings } from './api/client';
 import brandLogoUrl from './assets/logo.png';
-import {
-  ApiError,
-  applyRuntimeSettings as apiApplyRuntimeSettings,
-  discardRuntimeSettings as apiDiscardRuntimeSettings,
-  fetchActiveReceiver,
-  fetchActiveReceiverQR,
-  fetchClipboardStatus,
-  fetchReceives,
-  fetchSettings,
-  fetchShareQR,
-  fetchShares,
-  resetRuntimeSettings as apiResetRuntimeSettings,
-  saveSettings as apiSaveSettings,
-} from './api/client';
 import { ConfirmModal } from './components/ConfirmModal';
 import { Icon } from './components/Icons';
 import { Toast } from './components/Toast';
 import { TopResizeHandles, WindowControls } from './components/WindowControls';
-import {
-  closeWindow,
-  createDragBarClickTracker,
-  getInitialMaximized,
-  isDesktopHost,
-  minimizeWindow,
-  shouldIgnoreDragTarget,
-  startWindowDrag,
-  subscribeWindowMaximized,
-  toggleMaximizeWindow,
-} from './utils/desktop';
 import {
   loadLocale,
   loadTheme,
@@ -41,23 +17,29 @@ import {
   normalizeRouteHash,
   resolveToolForHash,
   TOOL_REGISTRY,
+  type ToolBadgeContext,
   type ToolViewProps,
 } from './registry';
 import type {
-  ClipboardStatusState,
   ConfirmDialogOptions,
+  ConnectionState,
   Locale,
-  QRPayload,
-  ReceiveRecord,
-  ReceiverInfo,
   RouteHash,
-  SettingsPayload,
   SettingsView as SettingsViewData,
-  ShareItem,
   ThemeMode,
   ToastMessage,
-  UploadRecord,
 } from './types';
+import {
+  closeWindow,
+  createDragBarClickTracker,
+  getInitialMaximized,
+  isDesktopHost,
+  minimizeWindow,
+  shouldIgnoreDragTarget,
+  startWindowDrag,
+  subscribeWindowMaximized,
+  toggleMaximizeWindow,
+} from './utils/desktop';
 
 export function App() {
   const [routeHash, setRouteHash] = useState<RouteHash>(() =>
@@ -65,50 +47,27 @@ export function App() {
   );
   const [locale, setLocale] = useState<Locale>(() => loadLocale());
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
-  const [connectionState, setConnectionState] = useState<'connecting' | 'connected' | 'error'>(
-    'connecting'
-  );
-
-  const [shares, setShares] = useState<ShareItem[]>([]);
-  const [receives, setReceives] = useState<ReceiveRecord[]>([]);
-  const [uploads, setUploads] = useState<UploadRecord[]>([]);
-  const [settings, setSettings] = useState<SettingsViewData | null>(null);
-  const [receiver, setReceiver] = useState<ReceiverInfo | null>(null);
-  const [receiveQR, setReceiveQR] = useState<QRPayload | null>(null);
-  const [shareQRs, setShareQRs] = useState<Record<string, QRPayload>>({});
-  const [clipboardStatus, setClipboardStatus] = useState<ClipboardStatusState>({
-    state: 'loading',
+  const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
+  const [lanBaseURL, setLanBaseURL] = useState('');
+  const [lanDisplayAddress, setLanDisplayAddress] = useState('');
+  const [settingsRevision, setSettingsRevision] = useState(0);
+  const [badgeContext, setBadgeContext] = useState<ToolBadgeContext>({
+    pendingApprovals: 0,
+    activeTransfers: 0,
+    hasUnsavedSettings: false,
   });
-  const [settingsBusy, setSettingsBusy] = useState(false);
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
   const [loadedViews, setLoadedViews] = useState<Record<string, ComponentType<ToolViewProps>>>({});
   const isDesktop = useMemo(() => isDesktopHost(), []);
   const [isMaximized, setIsMaximized] = useState<boolean>(() => getInitialMaximized());
-  const dragClickTrackerRef = useRef(createDragBarClickTracker());
 
-  const qrStampsRef = useRef<Record<string, number>>({});
-  const previousBaseRef = useRef<string | undefined>(undefined);
-  const receiveStateRef = useRef<{ receiver: ReceiverInfo | null; receiveQR: QRPayload | null }>({
-    receiver: null,
-    receiveQR: null,
-  });
+  const dragClickTrackerRef = useRef(createDragBarClickTracker());
   const toastTimerRef = useRef<number | null>(null);
   const toastIdRef = useRef(0);
-  const refreshInFlightRef = useRef<Promise<void> | null>(null);
-  const refreshQueuedRef = useRef(false);
-  const pollTimerRef = useRef<number | null>(null);
-  const sseRefreshTimerRef = useRef<number | null>(null);
-  const lastFocusRefreshRef = useRef(0);
-  const routeHashRef = useRef<RouteHash>(routeHash);
-  const uploadsRef = useRef<UploadRecord[]>(uploads);
-  const settingsBusyRef = useRef(settingsBusy);
-
-  routeHashRef.current = routeHash;
-  uploadsRef.current = uploads;
-  settingsBusyRef.current = settingsBusy;
-  receiveStateRef.current = { receiver, receiveQR };
+  const viewSyncedUploadsRef = useRef(false);
+  const viewSyncedSettingsRef = useRef(false);
 
   // Apply theme & document lang
   useEffect(() => {
@@ -186,192 +145,84 @@ export function App() {
     setToast(null);
   }, []);
 
-  const getQrStamp = useCallback((url: string): number => {
-    if (!url) return 0;
-    if (!qrStampsRef.current[url]) {
-      qrStampsRef.current[url] = Date.now();
+  const handleBadgeChange = useCallback((patch: Partial<ToolBadgeContext>) => {
+    if (patch.pendingApprovals !== undefined || patch.activeTransfers !== undefined) {
+      viewSyncedUploadsRef.current = true;
     }
-    return qrStampsRef.current[url];
-  }, []);
-
-  const loadReceiveEntry = useCallback(async () => {
-    const nextReceiver = await fetchActiveReceiver();
-    if (!nextReceiver.url) {
-      setReceiver(nextReceiver);
-      setReceiveQR(null);
-      return;
+    if (patch.hasUnsavedSettings !== undefined) {
+      viewSyncedSettingsRef.current = true;
     }
-
-    const prev = receiveStateRef.current;
-    let nextQR = prev.receiveQR;
-    if (
-      !prev.receiver ||
-      prev.receiver.id !== nextReceiver.id ||
-      prev.receiver.url !== nextReceiver.url
-    ) {
-      nextQR = null;
-    }
-    setReceiver(nextReceiver);
-    if (!nextQR || nextQR.url !== nextReceiver.url) {
-      try {
-        nextQR = await fetchActiveReceiverQR();
-      } catch (err) {
-        if (err instanceof ApiError && (err.status === 404 || err.status === 503)) {
-          nextQR = null;
-        } else {
-          throw err;
-        }
+    setBadgeContext((prev) => {
+      const next: ToolBadgeContext = { ...prev, ...patch };
+      if (
+        next.pendingApprovals === prev.pendingApprovals &&
+        next.activeTransfers === prev.activeTransfers &&
+        next.hasUnsavedSettings === prev.hasUnsavedSettings
+      ) {
+        return prev;
       }
-    }
-    setReceiveQR(nextQR);
+      return next;
+    });
   }, []);
 
-  const schedulePollRef = useRef<() => void>(() => {});
+  const handleSettingsSynced = useCallback((synced: SettingsViewData) => {
+    viewSyncedSettingsRef.current = true;
+    setLanBaseURL(synced.lan_base_url || '');
+    setLanDisplayAddress(synced.effective_lan_address || synced.lan_base_url || '');
+    setBadgeContext((prev) => {
+      const hasUnsaved = Boolean(synced.has_unsaved_changes);
+      if (prev.hasUnsavedSettings === hasUnsaved) {
+        return prev;
+      }
+      return { ...prev, hasUnsavedSettings: hasUnsaved };
+    });
+    setSettingsRevision((prev) => prev + 1);
+  }, []);
 
-  const refreshAll = useCallback(async () => {
-    if (refreshInFlightRef.current) {
-      refreshQueuedRef.current = true;
-      return refreshInFlightRef.current;
-    }
-
-    const task = (async () => {
+  // Lightweight first-paint shell bootstrap so badges, LAN address, and connection status
+  // are available immediately regardless of which view is active.
+  useEffect(() => {
+    let cancelled = false;
+    const bootstrap = async () => {
       try {
-        const [sharesRes, receivesRes, settingsRes] = await Promise.all([
-          fetchShares(),
-          fetchReceives(),
+        const [settingsRes, receivesRes] = await Promise.all([
           fetchSettings(),
-          loadReceiveEntry(),
+          fetchReceives(),
         ]);
+        if (cancelled) return;
 
-        const prevBase = previousBaseRef.current;
-        const nextBase = settingsRes.lan_base_url;
-        previousBaseRef.current = nextBase;
-
-        setShares(sharesRes.shares || []);
-        setReceives(receivesRes.receives || []);
-        setUploads(receivesRes.uploads || []);
-        if (!settingsBusyRef.current) {
-          setSettings(settingsRes);
+        if (!viewSyncedSettingsRef.current) {
+          setLanBaseURL(settingsRes.lan_base_url || '');
+          setLanDisplayAddress(
+            settingsRes.effective_lan_address || settingsRes.lan_base_url || ''
+          );
         }
 
-        if (prevBase !== undefined && prevBase !== nextBase) {
-          setShareQRs({});
-          qrStampsRef.current = {};
-        }
-
+        const uploads = receivesRes.uploads || [];
+        setBadgeContext((prev) => ({
+          pendingApprovals: viewSyncedUploadsRef.current
+            ? prev.pendingApprovals
+            : uploads.filter((u) => u.status === 'pending').length,
+          activeTransfers: viewSyncedUploadsRef.current
+            ? prev.activeTransfers
+            : uploads.filter((u) => u.status === 'active').length,
+          hasUnsavedSettings: viewSyncedSettingsRef.current
+            ? prev.hasUnsavedSettings
+            : Boolean(settingsRes.has_unsaved_changes),
+        }));
         setConnectionState('connected');
       } catch (err) {
+        if (cancelled) return;
         setConnectionState('error');
         notify(err instanceof Error ? err.message : String(err), 'error');
-      } finally {
-        refreshInFlightRef.current = null;
-        schedulePollRef.current();
-      }
-    })();
-
-    refreshInFlightRef.current = task;
-    await task;
-    if (refreshQueuedRef.current) {
-      refreshQueuedRef.current = false;
-      return refreshAll();
-    }
-  }, [loadReceiveEntry, notify]);
-
-  const schedulePoll = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      window.clearTimeout(pollTimerRef.current);
-    }
-    const fast =
-      routeHashRef.current === 'receives' ||
-      uploadsRef.current.some((u) => u.status === 'active' || u.status === 'pending');
-    const delay = fast ? 2000 : 15000;
-    pollTimerRef.current = window.setTimeout(() => {
-      pollTimerRef.current = null;
-      if (!refreshInFlightRef.current) {
-        void refreshAll();
-      } else {
-        schedulePoll();
-      }
-    }, delay);
-  }, [refreshAll]);
-
-  schedulePollRef.current = schedulePoll;
-
-  const refreshClipboardStatus = useCallback(async () => {
-    try {
-      const data = await fetchClipboardStatus();
-      setClipboardStatus({ state: 'ready', data });
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setClipboardStatus({ state: 'unauthorized', error: err.message });
-      } else {
-        setClipboardStatus({
-          state: 'unavailable',
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-    }
-  }, []);
-
-  // SSE + focus + visibilitychange + initial refresh
-  useEffect(() => {
-    let eventSource: EventSource | null = null;
-    let sseHasOpened = false;
-
-    const scheduleSSERefresh = () => {
-      if (sseRefreshTimerRef.current !== null) return;
-      sseRefreshTimerRef.current = window.setTimeout(() => {
-        sseRefreshTimerRef.current = null;
-        void refreshAll();
-      }, 250);
-    };
-
-    if (typeof EventSource !== 'undefined') {
-      eventSource = new EventSource('/api/v1/files/events');
-      eventSource.addEventListener('receives', scheduleSSERefresh);
-      eventSource.onmessage = scheduleSSERefresh;
-      eventSource.onopen = () => {
-        if (sseHasOpened) {
-          scheduleSSERefresh();
-        } else {
-          sseHasOpened = true;
-        }
-      };
-    }
-
-    const triggerFocusRefresh = () => {
-      const now = Date.now();
-      if (now - lastFocusRefreshRef.current < 1000) return;
-      lastFocusRefreshRef.current = now;
-      void refreshAll();
-    };
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        lastFocusRefreshRef.current = Date.now();
-        void refreshAll();
       }
     };
 
-    window.addEventListener('focus', triggerFocusRefresh);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    void refreshAll();
-
+    void bootstrap();
     return () => {
-      if (eventSource) {
-        eventSource.close();
-      }
-      if (pollTimerRef.current !== null) {
-        window.clearTimeout(pollTimerRef.current);
-      }
-      if (sseRefreshTimerRef.current !== null) {
-        window.clearTimeout(sseRefreshTimerRef.current);
-      }
-      window.removeEventListener('focus', triggerFocusRefresh);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelled = true;
     };
-  }, [refreshAll]);
+  }, [notify]);
 
   // Hash routing synchronization
   useEffect(() => {
@@ -383,22 +234,13 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const navigate = useCallback(
-    (target: RouteHash) => {
-      setRouteHash(target);
-      const nextHash = `#${target}`;
-      if (window.location.hash !== nextHash && window.history?.replaceState) {
-        window.history.replaceState(null, '', nextHash);
-      }
-      if (target === 'receives') {
-        void refreshAll();
-      } else if (target === 'clipboard') {
-        void refreshClipboardStatus();
-      }
-      schedulePoll();
-    },
-    [refreshAll, refreshClipboardStatus, schedulePoll]
-  );
+  const navigate = useCallback((target: RouteHash) => {
+    setRouteHash(target);
+    const nextHash = `#${target}`;
+    if (window.location.hash !== nextHash && window.history?.replaceState) {
+      window.history.replaceState(null, '', nextHash);
+    }
+  }, []);
 
   // Active tool & lazy module loading
   const activeTool = useMemo(() => resolveToolForHash(routeHash), [routeHash]);
@@ -416,143 +258,11 @@ export function App() {
     };
   }, [activeTool, loadedViews]);
 
-  const ensureShareQR = useCallback(
-    async (shareId: string): Promise<QRPayload | null> => {
-      try {
-        const qr = await fetchShareQR(shareId);
-        setShareQRs((prev) => ({ ...prev, [shareId]: qr }));
-        return qr;
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'error');
-        return null;
-      }
-    },
-    [notify]
-  );
-
-  const onShareCreated = useCallback(async (created: ShareItem) => {
-    setShares((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
-    try {
-      const qr = await fetchShareQR(created.id);
-      setShareQRs((prev) => ({ ...prev, [created.id]: qr }));
-    } catch {
-      // LAN address may not be configured yet
-    }
-  }, []);
-
-  const onShareDeleted = useCallback((shareId: string) => {
-    setShares((prev) => prev.filter((item) => item.id !== shareId));
-    setShareQRs((prev) => {
-      const next = { ...prev };
-      delete next[shareId];
-      return next;
-    });
-  }, []);
-
-  const onSharesCleared = useCallback(() => {
-    setShares([]);
-    setShareQRs({});
-  }, []);
-
-  const onReceivesCleared = useCallback(() => {
-    setReceives([]);
-    setUploads([]);
-  }, []);
-
-  const applyUpdatedSettings = useCallback(
-    async (updated: SettingsViewData, message: string) => {
-      const prevBase = previousBaseRef.current;
-      previousBaseRef.current = updated.lan_base_url;
-      setSettings(updated);
-      if (prevBase !== updated.lan_base_url) {
-        setShareQRs({});
-        qrStampsRef.current = {};
-        try {
-          await loadReceiveEntry();
-        } catch {
-          // Non-fatal
-        }
-      }
-      notify(message, 'success');
-    },
-    [loadReceiveEntry, notify]
-  );
-
-  const onApplyRuntimeSettings = useCallback(
-    async (payload: SettingsPayload) => {
-      if (settingsBusy) return;
-      setSettingsBusy(true);
-      try {
-        const updated = await apiApplyRuntimeSettings(payload);
-        await applyUpdatedSettings(
-          updated,
-          t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
-        );
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'error');
-      } finally {
-        setSettingsBusy(false);
-      }
-    },
-    [settingsBusy, applyUpdatedSettings, locale, notify]
-  );
-
-  const onSaveSettings = useCallback(
-    async (payload: SettingsPayload) => {
-      if (settingsBusy) return;
-      setSettingsBusy(true);
-      try {
-        const updated = await apiSaveSettings(payload);
-        await applyUpdatedSettings(updated, t(locale, 'settingsSaved'));
-      } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'error');
-      } finally {
-        setSettingsBusy(false);
-      }
-    },
-    [settingsBusy, applyUpdatedSettings, locale, notify]
-  );
-
-  const onDiscardSettings = useCallback(async () => {
-    if (settingsBusy) return;
-    setSettingsBusy(true);
-    try {
-      const updated = await apiDiscardRuntimeSettings();
-      await applyUpdatedSettings(updated, t(locale, 'settingsDiscarded'));
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setSettingsBusy(false);
-    }
-  }, [settingsBusy, applyUpdatedSettings, locale, notify]);
-
-  const onResetSettings = useCallback(async () => {
-    if (settingsBusy) return;
-    setSettingsBusy(true);
-    try {
-      const updated = await apiResetRuntimeSettings();
-      await applyUpdatedSettings(updated, t(locale, 'settingsResetApplied'));
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'error');
-    } finally {
-      setSettingsBusy(false);
-    }
-  }, [settingsBusy, applyUpdatedSettings, locale, notify]);
-
-  const badgeContext = useMemo(
-    () => ({
-      pendingApprovals: uploads.filter((u) => u.status === 'pending').length,
-      activeTransfers: uploads.filter((u) => u.status === 'active').length,
-      hasUnsavedSettings: Boolean(settings?.has_unsaved_changes),
-    }),
-    [uploads, settings]
-  );
-
   const toggleLocale = () => {
     setLocale((prev) => (prev === 'zh-CN' ? 'en' : 'zh-CN'));
   };
 
-  const lanAddressShort = settings?.effective_lan_address || settings?.lan_base_url || '';
+  const lanAddressShort = lanDisplayAddress || lanBaseURL;
   const hasSubViews = Boolean(activeTool.subViews && activeTool.subViews.length > 0);
   const canvasClass = isDesktop
     ? isMaximized
@@ -763,30 +473,14 @@ export function App() {
               <ActiveComponent
                 routeHash={routeHash}
                 locale={locale}
-                shares={shares}
-                receives={receives}
-                uploads={uploads}
-                settings={settings}
-                receiver={receiver}
-                receiveQR={receiveQR}
-                shareQRs={shareQRs}
-                clipboardStatus={clipboardStatus}
-                getQrStamp={getQrStamp}
+                lanBaseURL={lanBaseURL}
+                settingsRevision={settingsRevision}
                 notify={notify}
                 openConfirm={setConfirmDialog}
-                refreshAll={refreshAll}
-                refreshClipboardStatus={refreshClipboardStatus}
-                ensureShareQR={ensureShareQR}
-                onShareCreated={onShareCreated}
-                onShareDeleted={onShareDeleted}
-                onSharesCleared={onSharesCleared}
-                onReceivesCleared={onReceivesCleared}
-                onApplyRuntimeSettings={onApplyRuntimeSettings}
-                onSaveSettings={onSaveSettings}
-                onDiscardSettings={onDiscardSettings}
-                onResetSettings={onResetSettings}
-                settingsBusy={settingsBusy}
                 onNavigate={navigate}
+                onBadgeChange={handleBadgeChange}
+                onConnectionChange={setConnectionState}
+                onSettingsSynced={handleSettingsSynced}
               />
             ) : (
               <div class="loading-stage glass-card">{t(locale, 'loadingModule')}</div>
