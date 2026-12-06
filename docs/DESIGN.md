@@ -11,7 +11,7 @@
 - **去重与防回环**：
   - 远端推送（`POST /api/v1/clipboard`）校验长度上限（默认 `1048576` 字节）与 SHA-256；若与当前 `latest` 一致，返回 `accepted: false` 且不重复写入系统剪贴板。
   - 写入 Windows 剪贴板时将哈希登记至短时抑制表，防止本地 Win32 序列号监听器将刚写入的远端文本误判为本地新复制而触发 `clipboard.changed` 事件回环。
-- **Windows 适配器**：通过 `platform_windows.go` 轮询 Win32 剪贴板序列号（默认间隔 `300ms`）；非 Windows 平台编译 `platform_other.go` 空操作适配器以支持跨平台 CI 测试。
+- **Windows 适配器**：`platform_windows.go` 默认采用事件驱动监听——在独占 OS 线程（`runtime.LockOSThread()`）中创建隐藏消息窗口（`HWND_MESSAGE`）并调用 `AddClipboardFormatListener` 响应 `WM_CLIPBOARDUPDATE`（`0x031D`），配合 `GetClipboardSequenceNumber` 去重；若窗口或监听器注册失败，自动平滑回退至定时器轮询（默认间隔 `300ms`）；非 Windows 平台编译 `platform_other.go` 空操作适配器以支持跨平台 CI 测试。
 
 ### 1.2 文件分享与接收模块（`internal/modules/files`）
 - **分享会话（Share Session）**：
@@ -21,13 +21,17 @@
 - **公开能力页面与安全下载**：
   - `GET /share/{token}` 渲染自包含的 Liquid Glass 移动端页面（零外部 CDN、无内联 `style=` 属性、按响应随机 nonce CSP，支持简体中文/英文与浅色/深色/自动三态主题切换并以 `localStorage` + 内存存储兜底）：头部展示文件数、总大小与局域网直连状态，为安全栅格图片（`loading="lazy"`）与视频（`playsinline`）提供内联预览卡片，底部显示本地化有效期，同时始终保留不依赖 JS 的普通 HTTP 下载/打开链接；`navigator.share()`/`canShare()` 仅在安全上下文作为渐进增强启用。
   - `GET /share/{token}/files/{fileID}` 与 `HEAD` 委托 `http.ServeContent` 流式输出，完整支持 `Accept-Ranges: bytes`、非零起始 `Range` 断点下载、非法 Range 拒绝，并附加 `X-Content-SHA256`。
+  - **下载校验与读锁优化**：
+    - `storedFile` 记录 `mod_time_unix_nano`（`ModTimeUnixNano`）与 `quick_digest`（`QuickDigest`）：`inspectSource` 对 `<= 192 KiB` 文件直接复用全文件 SHA-256，对 `> 192 KiB` 文件按 `"localbridge-quick-v1:"` 帧头与首/中/尾各 64 KiB 分段计算快速摘要。下载前 `verifyStoredFileContent` 校验时间戳与 `QuickDigest`（即使是同毫秒同大小篡改也会返回 `410 Gone`）；若加载自旧版 `files.json`（缺失 `ModTimeUnixNano` 或 `QuickDigest`），自动回退全文件 `hashOpenFile` 比对。
+    - 仅当 `shouldTrackFullDownload` 为真（无 `Range` 及条件请求头的 `GET`）时，才包装 `downloadResponseWriter` 在单遍流式写回的同时计算全文件 SHA-256；`HEAD`、断点 `Range` 与条件请求直接跳过 `downloadResponseWriter` 与 `sha256.New()` 分配。
+    - 查询路径（`ListShares`、`GetShare`、`ShareCapability`、`PublicShare`、`SourceFile`、`ActiveReceiver`、`ListReceivers`、`Receiver`）通过 `withReadState` 先获取 `RLock` 检查是否有过期条目（`hasExpiredLocked`），仅在确有过期项时升级写锁执行 `expireLocked` 与持久化。
   - **下载完成通知语义**：仅当非条件 `HTTP 200 GET` 完整写出全部已校验字节且无中途取消/短写时，才发布 `file.sent` 事件；`HEAD` 与分片 `Range` 请求不触发重复发送完成通知。
 - **移动端上传、审批与断点续传**：
   - 桌面端“接收记录”视图复用同一个活跃接收入口（`POST /api/v1/files/receivers/ensure` 与 `GET /api/v1/files/receivers/active`），结合 `internal/network` 选出的最优局域网地址生成唯一离线 QR PNG 与上传链接。
   - `GET /receive/{token}` 渲染同款自包含 Liquid Glass 移动端上传页（零外部 CDN、无内联 `style=`、按响应随机 nonce CSP、双语与三态主题切换），提供点击/拖拽选文件卡片、多文件队列展示（文件名、格式化大小、单文件移除、单文件状态徽标 `待发送`/`等待 Windows 批准`/`上传中 XX%`/`已完成`/`失败`）、单文件与总进度 `<progress>` 进度条及重试/继续发送交互。
   - 手机上传通过 `POST /receive/{token}/uploads` 创建上传任务，提交 `{name, size, sha256, session_id}`：
     - 当 `settings.auto_accept` 为 `false` 时，任务进入 `pending` 状态（HTTP `202`）并发布 `file.receive_requested`；手机端轮询 `GET /receive/{token}/uploads/{uploadID}` 等待 Windows 端调用 `/approve` 后才开始分片上传；若被 `/reject`，进入终态 `rejected`。
-    - 上传分片使用 `PUT /receive/{token}/uploads/{uploadID}` 配合 `Content-Range: bytes start-end/total`（前端按 `4 MiB` 分片发送，服务端单片上限 `16 MiB`），服务端校验连续偏移：对已持久化字节范围的相同重试幂等返回成功，跳偏或冲突字节返回 `409`。
+    - 上传分片使用 `PUT /receive/{token}/uploads/{uploadID}` 配合 `Content-Range: bytes start-end/total`（前端按 `4 MiB` 分片发送，服务端单片上限 `16 MiB`）。`handleUploadChunk` 委托 `Store.UploadStream` 配合 `sync.Pool` 复用的 64 KiB 缓冲区将分片直接流式写入 `.part` 临时文件（消除整片 `io.ReadAll` 内存缓冲），并在全局 `s.mu` 外通过每 `uploadID` 独立互斥锁（`uploadState.mu`）串行推进磁盘写盘与顺序增量 SHA-256 计算；若服务重启后断点续传缺失内存增量哈希状态，自动回退至 `fileSHA256` 校验。服务端校验连续偏移：对已持久化字节范围的相同重试幂等返回成功，跳偏或冲突字节返回 `409`。
     - 为兼容普通局域网 HTTP 非安全上下文（无 `window.crypto.subtle`）及隐私模式禁用 `localStorage` 的浏览器，移动端脚本采用确定性 128-bit 降级恢复键与页面内存状态兜底，服务端通过匹配文件元数据校验幂等重用，大文件最终 SHA-256 由服务端在流式落盘完成后统一计算。
     - 接收完成的文件直接以发送端原始文件名落盘至 `files.receive_dir`（保留普通 Unicode、空格、多点扩展名、无扩展名与点文件；仅对 Windows 非法字符、末尾点/空格及保留设备名进行安全映射），发生重名冲突时自动编号去重（如 `stem (1).ext`），绝不覆盖已有文件，同时兼容读取历史 `<uploadID>-<name>` 文件。
     - 同一次手机多选携带统一 `session_id`，在 Windows 接收历史中按会话聚合展示；Web GUI 通过 `GET /api/v1/files/events` SSE 实时事件流（辅以自适应轮询与窗口焦点刷新）即时同步接收状态，并支持一键清除历史记录（保留本地已接收文件）。
@@ -37,10 +41,10 @@
   - 基于 **Preact + TypeScript + Vite**（测试采用 Vitest）构建，使用分层纯 CSS Tokens（`src/styles/tokens.css`、`glass.css`、`layout.css`、`components.css`）实现 Apple Liquid Glass 材质视觉、透明冰晶玻璃品牌图标（`.brand-emblem`）、内联 SVG 图标集、XHR 进度条上传与自定义 Liquid Glass 确认弹窗/Toast，零外部 CDN 依赖。
   - 在桌面 WebView2 宿主内自动启用统一顶栏拖拽区（约 42px 高）与右上角 Windows 顺序（最小化 / 最大化-还原 / 关闭）Liquid Glass 悬浮胶囊，与文件传输居中子导航胶囊水平对齐，并在剪贴板/设置页保持空白拖拽区而不遮挡正文；普通浏览器访问时自动隐藏窗口控制胶囊与边缘缩放热区。
   - 浏览器标签页通过 `/app/favicon.png`、`/app/favicon.ico` 与 `GET /favicon.ico` 加载同一套多尺寸品牌图标。
-  - 通过 `src/registry.ts` 中的懒加载 `ToolModule` 插件注册表按需加载三大顶层桌面模块：
-    - **文件传输**（`file-transfer`）：聚合**文件分享**（`#shares`）与**接收记录**（`#receives`）两个子视图，并展示待审批数量角标；
-    - **剪贴板**（`clipboard`）：仅通过 `GET /api/v1/clipboard/status` 只读查询模块状态，并展示当前局域网基准地址与 iPhone 快捷指令 Push/Pull 端点，绝不请求或展示剪贴板正文；
-    - **设置**（`settings`）：分组管理桌面集成、传输与通知、局域网分享地址，并展示未保存更改角标。
+  - 通过 `src/registry.ts` 中的懒加载 `ToolModule` 插件注册表与精简 `ToolViewProps`（配合 `App.tsx` 薄壳引导）按需加载三大自治业务模块：
+    - **文件传输**（`FileTransferView`，`file-transfer`）：聚合**文件分享**（`#shares`）与**接收记录**（`#receives`）两个子视图，自行管理分享/接收/SSE 状态并同步待审批数量角标；
+    - **剪贴板**（`ClipboardView`，`clipboard`）：仅通过 `GET /api/v1/clipboard/status` 只读查询模块状态，并展示当前局域网基准地址与 iPhone 快捷指令 Push/Pull 端点，绝不请求或展示剪贴板正文；
+    - **设置**（`SettingsView`，`settings`）：分组管理桌面集成（含 `tray_memory_mode` 下拉选择器 `#setting-tray_memory_mode`）、传输与通知、局域网分享地址，并同步未保存更改角标与局域网基准 URL。
   - 支持简体中文（默认）/ 英文双语切换与浅色 / 深色 / 跟随系统（Light/Dark/System）三态主题切换。
 - **内嵌静态资源与离线可构建性（`internal/web`）**：
   - Vite 构建产物（`index.html` 与 `assets/` 下入口、样式及各模块懒加载 chunk）输出并提交至 `internal/web/static/`，通过 `//go:embed static` 打包进 Go 二进制并挂载在 `/app/`（`/` 与 `/app` 自动重定向至 `/app/`）；纯 Go `go test` / `go build` 无需 Node.js 即可完全离线运行。
@@ -51,14 +55,15 @@
   - 公开能力页面使用按响应生成的随机 nonce CSP，无内联 `style=` 属性，且严禁内联渲染 HTML/SVG 等主动内容。
 
 ### 1.4 设置持久化与 Windows 原生集成（`internal/modules/settings` & `internal/native`）
-- **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`explorer_context_menu`、`auto_accept`、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；默认仅开启 `notification_sound`、`send_sound`、`receive_sound`。读取接口返回 `SettingsView`，附带 `has_unsaved_changes` 标记以及动态探测的可用局域网网卡候选列表与基准 URL。
-- **即时生效与持久化分离**：GUI 中的开关、分享地址与“恢复默认”操作会先通过运行时接口立即生效于当前进程与系统集成（不改写 `data/settings.json`），支持随时“放弃未保存更改”回退；点击“保存设置”才以 `0600` 权限原子替换 `data/settings.json` 供下次启动生效。若存在未保存改动且进程优雅退出，原生模块会自动将 HKCU 注册表恢复为上次保存快照；若遭遇异常退出，下次启动加载 `data/settings.json` 时会重新初始化同步一次。
+- **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`tray_memory_mode`、`explorer_context_menu`、`auto_accept`、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；默认 `tray_memory_mode` 为 `"delayed_release"` 并开启 `notification_sound`、`send_sound`、`receive_sound`。读取接口返回 `SettingsView`，附带 `has_unsaved_changes` 标记以及动态探测的可用局域网网卡候选列表与基准 URL。
+  - **`tray_memory_mode` 契约与校验**：合法枚举值为 `"hide"`（仅隐藏窗口，常驻内存）、`"delayed_release"`（默认，隐藏 60 秒后释放 WebView2）与 `"immediate_release"`（隐藏时立即释放）。为兼容历史 `settings.json` 与省略该字段的 JSON 请求，加载或解码时缺失/空字符串会自动归一化为 `"delayed_release"`（`NormalizeTrayMemoryMode`）；若请求体传入非空非法值，HTTP 接口（`PUT /api/v1/settings`、`PUT /api/v1/settings/runtime`）返回 `400 Bad Request`，磁盘文件含非法值时触发损坏恢复并备份原文件；该字段全程支持 `Set`、`Apply`、`ApplyDefaults`、`Discard` 与 `Reset` 事务生命周期。
+- **即时生效与持久化分离**：GUI 中的开关、托盘内存模式、分享地址与“恢复默认”操作会先通过运行时接口立即生效于当前进程与系统集成（不改写 `data/settings.json`），支持随时“放弃未保存更改”回退；点击“保存设置”才以 `0600` 权限原子替换 `data/settings.json` 供下次启动生效。若存在未保存改动且进程优雅退出，原生模块会自动将 HKCU 注册表恢复为上次保存快照；若遭遇异常退出，下次启动加载 `data/settings.json` 时会重新初始化同步一次。
 - **存储韧性**：以 `0600` 权限原子替换 `data/settings.json`；若发现损坏、超大或不支持的未来版本，先将原文件备份至私有诊断文件再原子写入默认值，普通 I/O 错误直接失败。
-- **事务性原生同步**：更新或应用设置时，按顺序串行执行 Windows 注册表同步等外部 applier；任一步骤失败时按逆序回滚已应用的原生改动，未提交前绝不改写持久化文件或通知监听器。
+- **事务性原生同步**：更新或应用设置时，按顺序串行执行 Windows 注册表同步与托盘内存策略同步（`trayMemoryManager.SetMode`）等外部 applier；任一步骤失败时按逆序回滚已应用的原生改动，未提交前绝不改写持久化文件或通知监听器。
 - **Windows 桌面能力**：
   - **开机自启与右键菜单**：仅写入当前用户 `HKCU` 注册表（无需管理员权限），右键菜单名称为 `通过 LocalBridge 分享`，命令带引号以支持空格与中文/Unicode 路径。
   - **单实例分享交接**：使用按监听端口隔离的 Windows 命名内核对象实现单实例租约；右键多选触发新进程时，优先通过回环 `POST /api/v1/files/shares`（携带稳定幂等键）把整批文件交给运行中实例，超时或失败再自行接管启动。
-  - **WebView2 无边框宿主、图标与托盘**：纯 Go `go-webview2` 窗口仅导航至本地 `/app/` 来源；通过 `WM_NCCALCSIZE`、`WM_NCHITTEST`、Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` 与 `DwmExtendFrameIntoClientArea` 移除系统原生标题栏并保留圆角、DWM 阴影、Aero Snap 与四边/四角缩放；通过 `Bind`/`Init`/`Eval` 仅暴露窗口最小化、最大化/还原、关闭、拖拽、顶边缩放与最大化状态同步（不暴露任何文件或凭据能力）；开启 `minimize_to_tray` 时关闭按钮与系统关闭消息统一拦截隐藏至托盘，从托盘恢复时保持既有最大化状态。`cmd/localbridge/rsrc_windows_{amd64,arm64,386}.syso` 在 `CGO_ENABLED=0` 下内嵌 `RT_GROUP_ICON`（ID `1`，含 16/24/32/48/64/128/256px 帧），同时驱动 `.exe` 图标、窗口/任务栏大/小图标（`IconId: 1` + `WM_SETICON`）及系统托盘图标（`LoadImageW` 配合 `IDI_APPLICATION` 回退）。
+  - **WebView2 无边框宿主、托盘内存回收与图标**：纯 Go `go-webview2` 窗口仅导航至本地 `/app/` 来源；通过 `WM_NCCALCSIZE`、`WM_NCHITTEST`、Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` 与 `DwmExtendFrameIntoClientArea` 移除系统原生标题栏并保留圆角、DWM 阴影、Aero Snap 与四边/四角缩放；通过 `Bind`/`Init`/`Eval` 仅暴露窗口最小化、最大化/还原、关闭、拖拽、顶边缩放与最大化状态同步（不暴露任何文件或凭据能力）；开启 `minimize_to_tray` 时关闭按钮与系统关闭消息统一拦截隐藏至托盘并记录 `windowBounds`（位置、尺寸与最大化状态），由 `trayMemoryManager` 按 `tray_memory_mode` 决定常驻、延迟 60s 释放或立即释放 WebView2（`windowsHost.Release()` 释放渲染实例时屏蔽 `onClosed`/`OnExit`，不退出服务与托盘；延迟期间或释放后再次从托盘打开时取消定时器或重建 WebView2，并恢复原 URL 与窗口几何/最大化状态）。`cmd/localbridge/rsrc_windows_{amd64,arm64,386}.syso` 在 `CGO_ENABLED=0` 下内嵌 `RT_GROUP_ICON`（ID `1`，含 16/24/32/48/64/128/256px 帧），同时驱动 `.exe` 图标、窗口/任务栏大/小图标（`IconId: 1` + `WM_SETICON`）及系统托盘图标（`LoadImageW` 配合 `IDI_APPLICATION` 回退）。
 
 ### 1.5 设备配对、传输与同步引擎（`internal/modules/device` / `transport` / `syncstore`）
 - **设备配对与 Token 生命周期**：`POST /api/v1/devices/pair` 校验配置中的 `pairing_code`，发放 256-bit Peer Token；支持 `POST /api/v1/devices/{id}/token/rotate` 在 `token_overlap_ttl` 内平滑轮换，过期或被 `DELETE` 的对端立即失效。
@@ -175,19 +180,20 @@ go run .\scripts\gen_icons.go
 
 > **跨平台构建脚本（`scripts/build.sh`）**：在 POSIX 环境中，当存在 `web/package.json` 且系统可用 `npm` 时自动安装依赖（缺失 `web/node_modules` 时优先 `npm ci`）并执行 `npm run build` 更新 `internal/web/static/`，随后依次执行 `go test ./...`、`go vet ./...` 与 `go build` 输出至 `dist/localbridge`；Windows 下的 `scripts/build.ps1` 存在 `web/package.json` 时要求 `npm` 可用以确保发行产物与前端源码严格一致。
 
-### 3.3 部署与安全运维要点
-1. **防火墙仅放行 Private 配置文件**：
+### 3.3 运行时内存控制与部署安全运维要点
+1. **默认 `GOMEMLIMIT` 行为**：`cmd/localbridge/main.go` 启动时通过 `applyDefaultGoMemLimit` 检查环境变量 `GOMEMLIMIT`；若未设置或为空白字符串，自动调用 `debug.SetMemoryLimit(64 << 20)`（设为 `64 MiB`）以收紧后台常驻 Go 堆内存占用；若环境显式设置了非空 `GOMEMLIMIT`，则完全尊重外部配置不予覆盖。
+2. **防火墙仅放行 Private 配置文件**：
    ```powershell
    New-NetFirewallRule -DisplayName "LocalBridge (Private LAN)" `
      -Direction Inbound -Action Allow -Protocol TCP -LocalPort 38899 -Profile Private
    ```
    严禁为 Public 配置文件放行端口，也不要在路由器映射到公网。
-2. **凭据写入示例（Windows DPAPI）**：
+3. **凭据写入示例（Windows DPAPI）**：
    ```powershell
    "long-random-management-token" | .\dist\localbridge.exe -config .\configs\config.yaml -credential-action set -credential-name management
    "local-pairing-code" | .\dist\localbridge.exe -config .\configs\config.yaml -credential-action set -credential-name pairing
    ```
    配置中设置 `bearer_token_ref: management`、`pairing_code_ref: pairing` 并清空内联字段，运行 `-check-config` 确认无误后启动。
-3. **排障与回滚**：
+4. **排障与回滚**：
    - 使用 `-support-bundle .\support.zip` 收集脱敏诊断包（绝不覆盖同名文件）。
    - 回滚版本只需停止进程、替换为上一版 `localbridge.exe` 并使用同一配置文件重启。
