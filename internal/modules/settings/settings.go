@@ -126,6 +126,12 @@ func (m *Module) decodeAndValidateSettings(w http.ResponseWriter, r *http.Reques
 		return Settings{}, false
 	}
 	value.Version = version
+	normalizedMode, err := NormalizeTrayMemoryMode(value.TrayMemoryMode)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid tray_memory_mode", r)
+		return Settings{}, false
+	}
+	value.TrayMemoryMode = normalizedMode
 	if strings.TrimSpace(value.LANAddress) != "" {
 		canonical, err := network.CanonicalAddress(value.LANAddress)
 		if err != nil {

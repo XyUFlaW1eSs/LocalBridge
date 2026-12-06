@@ -73,6 +73,15 @@ type dwmMargins struct {
 	Bottom int32
 }
 
+type windowPlacement struct {
+	Length           uint32
+	Flags            uint32
+	ShowCmd          uint32
+	PtMinPosition    point
+	PtMaxPosition    point
+	RcNormalPosition rect
+}
+
 var (
 	dwmapi                           = windows.NewLazySystemDLL("dwmapi.dll")
 	procSetWindowLongPtrW            = user32.NewProc("SetWindowLongPtrW")
@@ -81,6 +90,7 @@ var (
 	procShowWindow                   = user32.NewProc("ShowWindow")
 	procSetWindowPos                 = user32.NewProc("SetWindowPos")
 	procGetWindowRect                = user32.NewProc("GetWindowRect")
+	procGetWindowPlacement           = user32.NewProc("GetWindowPlacement")
 	procIsZoomed                     = user32.NewProc("IsZoomed")
 	procIsIconic                     = user32.NewProc("IsIconic")
 	procReleaseCapture               = user32.NewProc("ReleaseCapture")
@@ -97,8 +107,10 @@ var (
 type windowsHost struct {
 	logger        *slog.Logger
 	settings      func() bool
+	trayMemory    *trayMemoryManager
 	onClosed      func()
 	mu            sync.Mutex
+	callbackOnce  sync.Once
 	view          webview2.WebView
 	hwnd          uintptr
 	originalWnd   uintptr
@@ -106,48 +118,106 @@ type windowsHost struct {
 	url           string
 	starting      bool
 	stopping      bool
+	releasing     bool
 	lastMaximized bool
+	savedBounds   windowBounds
 	done          chan struct{}
 }
 
-func newWindowsHost(logger *slog.Logger, minimizeToTray func() bool, onClosed func()) *windowsHost {
-	return &windowsHost{logger: logger, settings: minimizeToTray, onClosed: onClosed}
+func newWindowsHost(logger *slog.Logger, minimizeToTray func() bool, trayMemory *trayMemoryManager, onClosed func()) *windowsHost {
+	return &windowsHost{logger: logger, settings: minimizeToTray, trayMemory: trayMemory, onClosed: onClosed}
 }
 
 func (h *windowsHost) Open(url string) error {
-	h.mu.Lock()
-	if h.stopping {
-		h.mu.Unlock()
-		return errors.New("WebView2 host is stopping")
-	}
-	h.url = url
-	if h.view != nil {
-		view := h.view
-		hwnd := h.hwnd
-		h.mu.Unlock()
-		view.Dispatch(func() {
-			view.Navigate(url)
-			if isWindowMinimized(hwnd) {
-				_, _, _ = procShowWindow.Call(hwnd, swRestore)
-			} else {
-				_, _, _ = procShowWindow.Call(hwnd, swShow)
+	for {
+		h.mu.Lock()
+		if h.stopping {
+			h.mu.Unlock()
+			return errors.New("WebView2 host is stopping")
+		}
+		if url != "" {
+			h.url = url
+		} else {
+			url = h.url
+		}
+		if h.releasing {
+			done := h.done
+			h.mu.Unlock()
+			if done != nil {
+				<-done
 			}
-			_, _, _ = procSetForegroundWindow.Call(hwnd)
-			h.syncWindowState(view, isWindowMaximized(hwnd))
-		})
-		return nil
-	}
-	if h.starting {
+			continue
+		}
+		if h.view != nil {
+			view := h.view
+			hwnd := h.hwnd
+			h.mu.Unlock()
+			if h.trayMemory != nil {
+				h.trayMemory.OnShow()
+			}
+			view.Dispatch(func() {
+				h.mu.Lock()
+				alive := !h.stopping && !h.releasing && h.view == view && h.hwnd == hwnd
+				h.mu.Unlock()
+				if !alive {
+					return
+				}
+				view.Navigate(url)
+				if isWindowMinimized(hwnd) {
+					_, _, _ = procShowWindow.Call(hwnd, swRestore)
+				} else {
+					_, _, _ = procShowWindow.Call(hwnd, swShow)
+				}
+				_, _, _ = procSetForegroundWindow.Call(hwnd)
+				h.syncWindowState(view, isWindowMaximized(hwnd))
+			})
+			return nil
+		}
+		if h.starting {
+			h.mu.Unlock()
+			if h.trayMemory != nil {
+				h.trayMemory.OnShow()
+			}
+			return nil
+		}
+		h.starting = true
+		h.stopping = false
+		h.done = make(chan struct{})
+		ready := make(chan error, 1)
 		h.mu.Unlock()
-		return nil
+		if h.trayMemory != nil {
+			h.trayMemory.OnShow()
+		}
+		go h.run(ready)
+		return <-ready
 	}
-	h.starting = true
-	h.stopping = false
-	h.done = make(chan struct{})
-	ready := make(chan error, 1)
+}
+
+// Release destroys the active WebView2 instance to free memory while keeping
+// the service and tray alive; it never invokes onClosed.
+func (h *windowsHost) Release() {
+	h.mu.Lock()
+	if h.stopping || (!h.starting && h.view == nil) {
+		h.mu.Unlock()
+		return
+	}
+	h.releasing = true
+	view := h.view
+	hwnd := h.hwnd
 	h.mu.Unlock()
-	go h.run(ready)
-	return <-ready
+	if view != nil {
+		view.Dispatch(func() {
+			h.mu.Lock()
+			stillTarget := h.view == view && h.hwnd == hwnd
+			if stillTarget {
+				h.captureWindowStateLocked(hwnd)
+			}
+			h.mu.Unlock()
+			if stillTarget {
+				view.Destroy()
+			}
+		})
+	}
 }
 
 func (h *windowsHost) RequestStop() {
@@ -196,15 +266,24 @@ func (h *windowsHost) run(ready chan<- error) {
 		},
 	})
 	if view == nil {
+		if h.trayMemory != nil {
+			h.trayMemory.OnReleased()
+		}
 		h.finishStart(errors.New("WebView2 runtime is unavailable"), ready)
 		return
 	}
 	hwnd := uintptr(view.Window())
-	callback := windows.NewCallback(h.windowProc)
+	h.callbackOnce.Do(func() {
+		h.callback = windows.NewCallback(h.windowProc)
+	})
+	callback := h.callback
 	original, callErr := setWindowLongPtr(hwnd, gwlpWndProc, callback)
 	if original == 0 {
 		view.Destroy()
 		view.Run()
+		if h.trayMemory != nil {
+			h.trayMemory.OnReleased()
+		}
 		err := errors.New("subclass WebView2 window failed")
 		if callErr != syscall.Errno(0) {
 			err = callErr
@@ -217,10 +296,10 @@ func (h *windowsHost) run(ready chan<- error) {
 	h.view = view
 	h.hwnd = hwnd
 	h.originalWnd = original
-	h.callback = callback
-	h.lastMaximized = isWindowMaximized(hwnd)
+	savedBounds := h.savedBounds
 	url := h.url
 	stopping := h.stopping
+	releasing := h.releasing
 	h.mu.Unlock()
 
 	view.SetSize(minWindowWidth, minWindowHeight, webview2.HintMin)
@@ -228,9 +307,31 @@ func (h *windowsHost) run(ready chan<- error) {
 	applyFramelessDWM(hwnd)
 	h.bindDesktopBridge(view, hwnd)
 
-	if stopping {
+	if stopping || releasing {
 		view.Destroy()
 	} else {
+		if savedBounds.hasValidSize() {
+			_, _, _ = procSetWindowPos.Call(
+				hwnd,
+				0,
+				uintptr(savedBounds.Left),
+				uintptr(savedBounds.Top),
+				uintptr(savedBounds.width()),
+				uintptr(savedBounds.height()),
+				swpNoZOrder|swpNoActivate,
+			)
+		}
+		if savedBounds.Maximized {
+			_, _, _ = procShowWindow.Call(hwnd, swMaximize)
+		} else {
+			_, _, _ = procShowWindow.Call(hwnd, swShow)
+		}
+		_, _, _ = procSetForegroundWindow.Call(hwnd)
+		maximized := isWindowMaximized(hwnd)
+		h.mu.Lock()
+		h.lastMaximized = maximized
+		h.mu.Unlock()
+		h.syncWindowState(view, maximized)
 		view.Navigate(url)
 	}
 	ready <- nil
@@ -238,10 +339,11 @@ func (h *windowsHost) run(ready chan<- error) {
 
 	h.mu.Lock()
 	wasStopping := h.stopping
+	wasReleasing := h.releasing
+	h.releasing = false
 	h.view = nil
 	h.hwnd = 0
 	h.originalWnd = 0
-	h.callback = 0
 	h.lastMaximized = false
 	h.starting = false
 	done := h.done
@@ -249,7 +351,10 @@ func (h *windowsHost) run(ready chan<- error) {
 	if done != nil {
 		close(done)
 	}
-	if !wasStopping && h.onClosed != nil {
+	if !wasReleasing && h.trayMemory != nil {
+		h.trayMemory.OnReleased()
+	}
+	if shouldInvokeOnClosed(wasStopping, wasReleasing) && h.onClosed != nil {
 		h.onClosed()
 	}
 }
@@ -320,9 +425,37 @@ func (h *windowsHost) syncWindowState(view webview2.WebView, maximized bool) {
 	view.Eval(`(() => { window.__LOCALBRIDGE_WINDOW_STATE__ = { maximized: ` + flag + ` }; window.dispatchEvent(new CustomEvent('localbridge:window-state', { detail: { maximized: ` + flag + ` } })); })();`)
 }
 
+func (h *windowsHost) captureWindowState(hwnd uintptr) {
+	h.mu.Lock()
+	h.captureWindowStateLocked(hwnd)
+	h.mu.Unlock()
+}
+
+func (h *windowsHost) captureWindowStateLocked(hwnd uintptr) {
+	if hwnd == 0 || isWindowMinimized(hwnd) {
+		return
+	}
+	wp := windowPlacement{Length: uint32(unsafe.Sizeof(windowPlacement{}))}
+	if ok, _, _ := procGetWindowPlacement.Call(hwnd, uintptr(unsafe.Pointer(&wp))); ok == 0 {
+		return
+	}
+	bounds := windowBounds{
+		Left:      wp.RcNormalPosition.Left,
+		Top:       wp.RcNormalPosition.Top,
+		Right:     wp.RcNormalPosition.Right,
+		Bottom:    wp.RcNormalPosition.Bottom,
+		Maximized: isWindowMaximized(hwnd),
+		Valid:     true,
+	}
+	if bounds.hasValidSize() {
+		h.savedBounds = bounds
+	}
+}
+
 func (h *windowsHost) finishStart(err error, ready chan<- error) {
 	h.mu.Lock()
 	h.starting = false
+	h.releasing = false
 	done := h.done
 	h.mu.Unlock()
 	if done != nil {
@@ -335,15 +468,20 @@ func (h *windowsHost) windowProc(hwnd, msg, wparam, lparam uintptr) uintptr {
 	h.mu.Lock()
 	original := h.originalWnd
 	stopping := h.stopping
+	releasing := h.releasing
 	view := h.view
 	h.mu.Unlock()
 
 	switch uint32(msg) {
 	case wmClose:
-		if !stopping {
+		if !stopping && !releasing {
 			minimizeToTray := h.settings != nil && h.settings()
 			if handleWindowClose(minimizeToTray, func() {
+				h.captureWindowState(hwnd)
 				_, _, _ = procShowWindow.Call(hwnd, swHide)
+				if h.trayMemory != nil {
+					h.trayMemory.OnHide()
+				}
 			}, nil) {
 				return 0
 			}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -26,9 +27,27 @@ import (
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/version"
 )
 
-const defaultConfigFlagValue = "configs/config.yaml"
+const (
+	defaultConfigFlagValue       = "configs/config.yaml"
+	defaultGoMemLimitBytes int64 = 64 << 20
+)
+
+func applyDefaultGoMemLimit(lookupEnv func(string) (string, bool), setMemoryLimit func(int64) int64) bool {
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	if setMemoryLimit == nil {
+		setMemoryLimit = debug.SetMemoryLimit
+	}
+	if value, ok := lookupEnv("GOMEMLIMIT"); ok && strings.TrimSpace(value) != "" {
+		return false
+	}
+	setMemoryLimit(defaultGoMemLimitBytes)
+	return true
+}
 
 func main() {
+	applyDefaultGoMemLimit(nil, nil)
 	configPath := flag.String("config", defaultConfigFlagValue, "path to YAML configuration")
 	showVersion := flag.Bool("version", false, "print version")
 	checkConfig := flag.Bool("check-config", false, "validate configuration and print redacted effective values")

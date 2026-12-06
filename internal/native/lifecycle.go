@@ -2,10 +2,205 @@ package native
 
 import (
 	"sync"
+	"time"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
 )
+
+const defaultTrayReleaseDelay = 60 * time.Second
+
+type trayWindowState int
+
+const (
+	trayWindowReleased trayWindowState = iota
+	trayWindowVisible
+	trayWindowHidden
+)
+
+type trayTimer interface {
+	Stop() bool
+}
+
+type windowBounds struct {
+	Left      int32
+	Top       int32
+	Right     int32
+	Bottom    int32
+	Maximized bool
+	Valid     bool
+}
+
+func (b windowBounds) width() int32  { return b.Right - b.Left }
+func (b windowBounds) height() int32 { return b.Bottom - b.Top }
+
+func (b windowBounds) hasValidSize() bool {
+	return b.Valid && b.width() > 0 && b.height() > 0
+}
+
+func shouldInvokeOnClosed(stopping, releasing bool) bool {
+	return !stopping && !releasing
+}
+
+// trayMemoryManager coordinates WebView2 retention and release when the main
+// window is hidden to the system tray.
+type trayMemoryManager struct {
+	mu            sync.Mutex
+	mode          string
+	state         trayWindowState
+	delay         time.Duration
+	scheduleTimer func(time.Duration, func()) trayTimer
+	onRelease     func()
+	timer         trayTimer
+	generation    uint64
+	stopped       bool
+}
+
+func newTrayMemoryManager(
+	mode string,
+	delay time.Duration,
+	scheduleTimer func(time.Duration, func()) trayTimer,
+	onRelease func(),
+) *trayMemoryManager {
+	normalized, err := settings.NormalizeTrayMemoryMode(mode)
+	if err != nil {
+		normalized = settings.TrayMemoryModeDelayedRelease
+	}
+	if delay <= 0 {
+		delay = defaultTrayReleaseDelay
+	}
+	if scheduleTimer == nil {
+		scheduleTimer = func(d time.Duration, fn func()) trayTimer {
+			return time.AfterFunc(d, fn)
+		}
+	}
+	return &trayMemoryManager{
+		mode:          normalized,
+		state:         trayWindowReleased,
+		delay:         delay,
+		scheduleTimer: scheduleTimer,
+		onRelease:     onRelease,
+	}
+}
+
+func (m *trayMemoryManager) Mode() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mode
+}
+
+func (m *trayMemoryManager) State() trayWindowState {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.state
+}
+
+func (m *trayMemoryManager) OnShow() {
+	m.mu.Lock()
+	m.generation++
+	m.stopTimerLocked()
+	m.state = trayWindowVisible
+	m.mu.Unlock()
+}
+
+func (m *trayMemoryManager) OnHide() {
+	m.mu.Lock()
+	if m.stopped || m.state == trayWindowReleased {
+		m.mu.Unlock()
+		return
+	}
+	m.generation++
+	m.stopTimerLocked()
+	m.state = trayWindowHidden
+	releaseNow := m.applyHiddenPolicyLocked()
+	onRelease := m.onRelease
+	m.mu.Unlock()
+	if releaseNow && onRelease != nil {
+		onRelease()
+	}
+}
+
+func (m *trayMemoryManager) OnReleased() {
+	m.mu.Lock()
+	m.generation++
+	m.stopTimerLocked()
+	m.state = trayWindowReleased
+	m.mu.Unlock()
+}
+
+func (m *trayMemoryManager) SetMode(mode string) {
+	normalized, err := settings.NormalizeTrayMemoryMode(mode)
+	if err != nil {
+		normalized = settings.TrayMemoryModeDelayedRelease
+	}
+	m.mu.Lock()
+	if m.stopped {
+		m.mu.Unlock()
+		return
+	}
+	prevMode := m.mode
+	m.mode = normalized
+	if m.state != trayWindowHidden || normalized == prevMode {
+		m.mu.Unlock()
+		return
+	}
+	m.generation++
+	m.stopTimerLocked()
+	releaseNow := m.applyHiddenPolicyLocked()
+	onRelease := m.onRelease
+	m.mu.Unlock()
+	if releaseNow && onRelease != nil {
+		onRelease()
+	}
+}
+
+func (m *trayMemoryManager) Stop() {
+	m.mu.Lock()
+	m.stopped = true
+	m.generation++
+	m.stopTimerLocked()
+	m.mu.Unlock()
+}
+
+func (m *trayMemoryManager) stopTimerLocked() {
+	if m.timer != nil {
+		m.timer.Stop()
+		m.timer = nil
+	}
+}
+
+func (m *trayMemoryManager) applyHiddenPolicyLocked() bool {
+	switch m.mode {
+	case settings.TrayMemoryModeHide:
+		return false
+	case settings.TrayMemoryModeImmediateRelease:
+		m.state = trayWindowReleased
+		return true
+	case settings.TrayMemoryModeDelayedRelease:
+		gen := m.generation
+		m.timer = m.scheduleTimer(m.delay, func() {
+			m.fireDelayedRelease(gen)
+		})
+		return false
+	default:
+		return false
+	}
+}
+
+func (m *trayMemoryManager) fireDelayedRelease(gen uint64) {
+	m.mu.Lock()
+	if m.stopped || m.generation != gen || m.state != trayWindowHidden || m.mode != settings.TrayMemoryModeDelayedRelease {
+		m.mu.Unlock()
+		return
+	}
+	m.timer = nil
+	m.state = trayWindowReleased
+	onRelease := m.onRelease
+	m.mu.Unlock()
+	if onRelease != nil {
+		onRelease()
+	}
+}
 
 const (
 	appIconResourceID       uint   = 1

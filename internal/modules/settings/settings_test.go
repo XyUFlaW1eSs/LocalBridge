@@ -471,6 +471,9 @@ func TestDefaultsOnlyEnableNotificationSounds(t *testing.T) {
 	if defaults.AutoStart || defaults.MinimizeToTray || defaults.ExplorerContextMenu || defaults.AutoAccept || defaults.LANAddress != "" {
 		t.Fatalf("unexpected enabled non-sound defaults: %#v", defaults)
 	}
+	if defaults.TrayMemoryMode != TrayMemoryModeDelayedRelease {
+		t.Fatalf("default tray_memory_mode=%q, want %q", defaults.TrayMemoryMode, TrayMemoryModeDelayedRelease)
+	}
 	if !defaults.NotificationSound || !defaults.SendSound || !defaults.ReceiveSound {
 		t.Fatalf("expected sound defaults to remain enabled: %#v", defaults)
 	}
@@ -677,4 +680,114 @@ func TestSettingsRuntimeHTTPWorkflowAndSecurity(t *testing.T) {
 	if errRec.Code != http.StatusInternalServerError || !strings.Contains(errRec.Body.String(), "failed to apply settings") || !strings.Contains(errRec.Body.String(), "runtime-err-1") || strings.Contains(errRec.Body.String(), "registry path") {
 		t.Fatalf("runtime apply exposed internal error: status=%d body=%s", errRec.Code, errRec.Body.String())
 	}
+}
+
+func TestTrayMemoryModeBackwardCompatibilityAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "missing field", raw: `{"version":1,"minimize_to_tray":true,"notification_sound":true,"send_sound":true,"receive_sound":true}`},
+		{name: "empty field", raw: `{"version":1,"minimize_to_tray":true,"tray_memory_mode":"","notification_sound":true,"send_sound":true,"receive_sound":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if err := os.WriteFile(path, []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store, err := NewStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := store.RecoveryState(); got.Recovered {
+				t.Fatalf("legacy settings unexpectedly triggered recovery: %#v", got)
+			}
+			if got := store.Get().TrayMemoryMode; got != TrayMemoryModeDelayedRelease {
+				t.Fatalf("loaded tray_memory_mode=%q, want %q", got, TrayMemoryModeDelayedRelease)
+			}
+			if store.HasUnsavedChanges() {
+				t.Fatal("normalized legacy settings reported unsaved changes")
+			}
+		})
+	}
+
+	t.Run("corrupted tray_memory_mode recovers to defaults", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		if err := os.WriteFile(path, []byte(`{"version":1,"tray_memory_mode":"bogus"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store, err := NewStore(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := store.RecoveryState(); !got.Recovered || got.Reason != "invalid_tray_memory_mode" {
+			t.Fatalf("unexpected recovery state: %#v", got)
+		}
+		if store.Get() != Defaults() {
+			t.Fatalf("recovered settings=%#v, want defaults=%#v", store.Get(), Defaults())
+		}
+	})
+
+	t.Run("http validation and normalization", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "settings.json")
+		module, err := New(config.SettingsConfig{StorePath: path}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := http.NewServeMux()
+		module.Routes(mux)
+
+		// Omitted tray_memory_mode normalizes to delayed_release.
+		omittedReq := httptest.NewRequest(http.MethodPut, "/api/v1/settings", strings.NewReader(`{"version":1,"minimize_to_tray":true}`))
+		omittedReq.RemoteAddr = "127.0.0.1:1234"
+		omittedRec := httptest.NewRecorder()
+		mux.ServeHTTP(omittedRec, omittedReq)
+		if omittedRec.Code != http.StatusOK {
+			t.Fatalf("omitted mode status=%d body=%s", omittedRec.Code, omittedRec.Body.String())
+		}
+		var view SettingsView
+		if err := json.Unmarshal(omittedRec.Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		if view.TrayMemoryMode != TrayMemoryModeDelayedRelease {
+			t.Fatalf("omitted tray_memory_mode=%q, want %q", view.TrayMemoryMode, TrayMemoryModeDelayedRelease)
+		}
+
+		// All valid enum modes succeed across runtime apply and persisted set, and discard/reset work.
+		for _, mode := range []string{TrayMemoryModeHide, TrayMemoryModeImmediateRelease, TrayMemoryModeDelayedRelease} {
+			payload := fmt.Sprintf(`{"version":1,"minimize_to_tray":true,"tray_memory_mode":%q}`, mode)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/settings/runtime", strings.NewReader(payload))
+			req.RemoteAddr = "127.0.0.1:1234"
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("runtime mode %q status=%d body=%s", mode, rec.Code, rec.Body.String())
+			}
+			if got := module.Store().Get().TrayMemoryMode; got != mode {
+				t.Fatalf("store mode=%q, want %q", got, mode)
+			}
+		}
+
+		discardReq := httptest.NewRequest(http.MethodPost, "/api/v1/settings/runtime/discard", nil)
+		discardReq.RemoteAddr = "127.0.0.1:1234"
+		discardRec := httptest.NewRecorder()
+		mux.ServeHTTP(discardRec, discardReq)
+		if discardRec.Code != http.StatusOK || module.Store().Get().TrayMemoryMode != TrayMemoryModeDelayedRelease {
+			t.Fatalf("discard failed: status=%d mode=%q", discardRec.Code, module.Store().Get().TrayMemoryMode)
+		}
+
+		// Non-empty invalid values return 400 Bad Request on both endpoints.
+		for _, endpoint := range []string{"/api/v1/settings", "/api/v1/settings/runtime"} {
+			for _, badMode := range []string{"invalid", "HIDE", " "} {
+				payload := fmt.Sprintf(`{"version":1,"tray_memory_mode":%q}`, badMode)
+				req := httptest.NewRequest(http.MethodPut, endpoint, strings.NewReader(payload))
+				req.RemoteAddr = "127.0.0.1:1234"
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != http.StatusBadRequest {
+					t.Fatalf("%s with %q returned status=%d, want 400 (body=%s)", endpoint, badMode, rec.Code, rec.Body.String())
+				}
+			}
+		}
+	})
 }

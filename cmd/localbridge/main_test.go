@@ -340,3 +340,54 @@ func TestResolveConfigPathProbingOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestApplyDefaultGoMemLimit(t *testing.T) {
+	t.Run("applies 64 MiB when GOMEMLIMIT is unset", func(t *testing.T) {
+		var limits []int64
+		applied := applyDefaultGoMemLimit(
+			func(key string) (string, bool) {
+				if key != "GOMEMLIMIT" {
+					t.Fatalf("unexpected env lookup key %q", key)
+				}
+				return "", false
+			},
+			func(limit int64) int64 {
+				limits = append(limits, limit)
+				return 0
+			},
+		)
+		if !applied || len(limits) != 1 || limits[0] != 64<<20 {
+			t.Fatalf("applied=%v limits=%v, want true and [%d]", applied, limits, 64<<20)
+		}
+	})
+
+	t.Run("applies 64 MiB when GOMEMLIMIT is empty or whitespace", func(t *testing.T) {
+		for _, value := range []string{"", "   "} {
+			var limits []int64
+			applied := applyDefaultGoMemLimit(
+				func(string) (string, bool) { return value, true },
+				func(limit int64) int64 {
+					limits = append(limits, limit)
+					return 0
+				},
+			)
+			if !applied || len(limits) != 1 || limits[0] != 64<<20 {
+				t.Fatalf("value %q: applied=%v limits=%v, want true and [%d]", value, applied, limits, 64<<20)
+			}
+		}
+	})
+
+	t.Run("respects explicit GOMEMLIMIT", func(t *testing.T) {
+		var limits []int64
+		applied := applyDefaultGoMemLimit(
+			func(string) (string, bool) { return "128MiB", true },
+			func(limit int64) int64 {
+				limits = append(limits, limit)
+				return 0
+			},
+		)
+		if applied || len(limits) != 0 {
+			t.Fatalf("explicit GOMEMLIMIT was overridden: applied=%v limits=%v", applied, limits)
+		}
+	})
+}

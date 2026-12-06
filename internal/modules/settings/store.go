@@ -172,6 +172,11 @@ func (s *Store) RestoreSaved() error {
 func (s *Store) Reset() (Settings, error) { return s.Set(Defaults()) }
 
 func (s *Store) commit(value Settings, persist bool) (Settings, error) {
+	normalizedMode, err := NormalizeTrayMemoryMode(value.TrayMemoryMode)
+	if err != nil {
+		return Settings{}, err
+	}
+	value.TrayMemoryMode = normalizedMode
 	value.Version = version
 	s.mu.Lock()
 	previous := s.value
@@ -270,6 +275,11 @@ func (s *Store) load() error {
 	if value.Version != version {
 		return s.recoverInvalid("unsupported_version", data)
 	}
+	normalizedMode, err := NormalizeTrayMemoryMode(value.TrayMemoryMode)
+	if err != nil {
+		return s.recoverInvalid("invalid_tray_memory_mode", data)
+	}
+	value.TrayMemoryMode = normalizedMode
 	s.value = value
 	s.saved = value
 	return nil

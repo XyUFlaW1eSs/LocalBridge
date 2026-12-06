@@ -114,17 +114,18 @@ var (
 var trayWindows sync.Map
 
 type platformBackend struct {
-	cfg       Config
-	logger    *slog.Logger
-	registry  Registry
-	mu        sync.RWMutex
-	settings  settings.Settings
-	hwnd      uintptr
-	done      chan struct{}
-	stop      chan struct{}
-	started   bool
-	className *uint16
-	host      *windowsHost
+	cfg        Config
+	logger     *slog.Logger
+	registry   Registry
+	mu         sync.RWMutex
+	settings   settings.Settings
+	hwnd       uintptr
+	done       chan struct{}
+	stop       chan struct{}
+	started    bool
+	className  *uint16
+	trayMemory *trayMemoryManager
+	host       *windowsHost
 }
 
 func newBackend(cfg Config, logger *slog.Logger) (backend, error) {
@@ -141,11 +142,19 @@ func newBackend(cfg Config, logger *slog.Logger) (backend, error) {
 		cfg.Executable = executable
 	}
 	b := &platformBackend{cfg: cfg, logger: logger, registry: NewWindowsRegistry(), done: make(chan struct{}), stop: make(chan struct{})}
+	b.trayMemory = newTrayMemoryManager(
+		settings.TrayMemoryModeDelayedRelease,
+		defaultTrayReleaseDelay,
+		nil,
+		func() {
+			b.host.Release()
+		},
+	)
 	b.host = newWindowsHost(logger, func() bool {
 		b.mu.RLock()
 		defer b.mu.RUnlock()
 		return b.settings.MinimizeToTray
-	}, cfg.OnExit)
+	}, b.trayMemory, cfg.OnExit)
 	return b, nil
 }
 
@@ -156,6 +165,9 @@ func (b *platformBackend) ApplySettings(value settings.Settings) error {
 	b.mu.Lock()
 	b.settings = value
 	b.mu.Unlock()
+	if b.trayMemory != nil {
+		b.trayMemory.SetMode(value.TrayMemoryMode)
+	}
 	return nil
 }
 
@@ -215,6 +227,9 @@ func (b *platformBackend) requestStop() {
 		b.mu.RUnlock()
 		if hwnd != 0 {
 			_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+		}
+		if b.trayMemory != nil {
+			b.trayMemory.Stop()
 		}
 		b.host.RequestStop()
 	}

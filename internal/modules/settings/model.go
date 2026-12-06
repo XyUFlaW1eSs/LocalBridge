@@ -1,13 +1,24 @@
 package settings
 
-import "github.com/XyUFlaW1eSs/LocalBridge/internal/network"
+import (
+	"fmt"
+
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/network"
+)
 
 const version = 1
+
+const (
+	TrayMemoryModeHide             = "hide"
+	TrayMemoryModeDelayedRelease   = "delayed_release"
+	TrayMemoryModeImmediateRelease = "immediate_release"
+)
 
 type Settings struct {
 	Version             int    `json:"version"`
 	AutoStart           bool   `json:"auto_start"`
 	MinimizeToTray      bool   `json:"minimize_to_tray"`
+	TrayMemoryMode      string `json:"tray_memory_mode"`
 	ExplorerContextMenu bool   `json:"explorer_context_menu"`
 	AutoAccept          bool   `json:"auto_accept"`
 	NotificationSound   bool   `json:"notification_sound"`
@@ -32,5 +43,25 @@ type SettingsView struct {
 }
 
 func Defaults() Settings {
-	return Settings{Version: version, NotificationSound: true, SendSound: true, ReceiveSound: true}
+	return Settings{
+		Version:           version,
+		TrayMemoryMode:    TrayMemoryModeDelayedRelease,
+		NotificationSound: true,
+		SendSound:         true,
+		ReceiveSound:      true,
+	}
+}
+
+// NormalizeTrayMemoryMode normalizes missing or empty tray_memory_mode values
+// to delayed_release and rejects non-empty unknown values.
+func NormalizeTrayMemoryMode(mode string) (string, error) {
+	if mode == "" {
+		return TrayMemoryModeDelayedRelease, nil
+	}
+	switch mode {
+	case TrayMemoryModeHide, TrayMemoryModeDelayedRelease, TrayMemoryModeImmediateRelease:
+		return mode, nil
+	default:
+		return "", fmt.Errorf("invalid tray_memory_mode: %q", mode)
+	}
 }

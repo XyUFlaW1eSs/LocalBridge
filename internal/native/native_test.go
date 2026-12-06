@@ -515,4 +515,219 @@ func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
 	}
 }
 
+type fakeTrayTimer struct {
+	mu      sync.Mutex
+	delay   time.Duration
+	fn      func()
+	stopped bool
+	stops   int
+}
+
+func (t *fakeTrayTimer) Stop() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.stops++
+	wasActive := !t.stopped
+	t.stopped = true
+	return wasActive
+}
+
+func (t *fakeTrayTimer) fire() {
+	t.mu.Lock()
+	fn := t.fn
+	t.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func TestTrayMemoryManagerModesAndCancellation(t *testing.T) {
+	t.Run("hide mode keeps window without timer or release", func(t *testing.T) {
+		var timers []*fakeTrayTimer
+		releases := 0
+		mgr := newTrayMemoryManager(settings.TrayMemoryModeHide, 0, func(d time.Duration, fn func()) trayTimer {
+			ft := &fakeTrayTimer{delay: d, fn: fn}
+			timers = append(timers, ft)
+			return ft
+		}, func() {
+			releases++
+		})
+		mgr.OnShow()
+		mgr.OnHide()
+		if len(timers) != 0 || releases != 0 || mgr.State() != trayWindowHidden {
+			t.Fatalf("hide mode unexpected state: timers=%d releases=%d state=%v", len(timers), releases, mgr.State())
+		}
+	})
+
+	t.Run("immediate release destroys on hide and supports reopen cycles", func(t *testing.T) {
+		var timers []*fakeTrayTimer
+		releases := 0
+		mgr := newTrayMemoryManager(settings.TrayMemoryModeImmediateRelease, 0, func(d time.Duration, fn func()) trayTimer {
+			ft := &fakeTrayTimer{delay: d, fn: fn}
+			timers = append(timers, ft)
+			return ft
+		}, func() {
+			releases++
+		})
+		mgr.OnShow()
+		mgr.OnHide()
+		if releases != 1 || len(timers) != 0 || mgr.State() != trayWindowReleased {
+			t.Fatalf("first immediate release failed: releases=%d timers=%d state=%v", releases, len(timers), mgr.State())
+		}
+		// Extra OnHide while already released is a no-op.
+		mgr.OnHide()
+		if releases != 1 {
+			t.Fatalf("duplicate release on already-released window: releases=%d", releases)
+		}
+		// Reopen and hide again.
+		mgr.OnShow()
+		if mgr.State() != trayWindowVisible {
+			t.Fatalf("expected visible state after OnShow, got %v", mgr.State())
+		}
+		mgr.OnHide()
+		if releases != 2 || mgr.State() != trayWindowReleased {
+			t.Fatalf("second immediate release failed: releases=%d state=%v", releases, mgr.State())
+		}
+	})
+
+	t.Run("delayed release uses 60s default and cancels on reopen", func(t *testing.T) {
+		var timers []*fakeTrayTimer
+		releases := 0
+		mgr := newTrayMemoryManager("", 0, func(d time.Duration, fn func()) trayTimer {
+			ft := &fakeTrayTimer{delay: d, fn: fn}
+			timers = append(timers, ft)
+			return ft
+		}, func() {
+			releases++
+		})
+		if mgr.Mode() != settings.TrayMemoryModeDelayedRelease {
+			t.Fatalf("default mode=%q, want %q", mgr.Mode(), settings.TrayMemoryModeDelayedRelease)
+		}
+		mgr.OnShow()
+		mgr.OnHide()
+		if len(timers) != 1 || timers[0].delay != 60*time.Second || releases != 0 {
+			t.Fatalf("delayed release schedule mismatch: timers=%d delay=%v releases=%d", len(timers), timers[0].delay, releases)
+		}
+		// Reopen before 60s elapses: timer stops and stale callback is ignored.
+		mgr.OnShow()
+		if timers[0].stops != 1 {
+			t.Fatalf("timer was not stopped on reopen: stops=%d", timers[0].stops)
+		}
+		timers[0].fire()
+		if releases != 0 || mgr.State() != trayWindowVisible {
+			t.Fatalf("stale timer fired release after reopen: releases=%d state=%v", releases, mgr.State())
+		}
+		// Hide again and let current timer fire.
+		mgr.OnHide()
+		if len(timers) != 2 {
+			t.Fatalf("expected second timer, got %d", len(timers))
+		}
+		timers[1].fire()
+		if releases != 1 || mgr.State() != trayWindowReleased {
+			t.Fatalf("delayed release did not fire: releases=%d state=%v", releases, mgr.State())
+		}
+	})
+
+	t.Run("delayed release with default time.AfterFunc scheduler", func(t *testing.T) {
+		released := make(chan struct{}, 1)
+		mgr := newTrayMemoryManager(settings.TrayMemoryModeDelayedRelease, 5*time.Millisecond, nil, func() {
+			select {
+			case released <- struct{}{}:
+			default:
+			}
+		})
+		defer mgr.Stop()
+		mgr.OnShow()
+		mgr.OnHide()
+		select {
+		case <-released:
+			if mgr.State() != trayWindowReleased {
+				t.Fatalf("expected released state after timer, got %v", mgr.State())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("default timer did not fire delayed release")
+		}
+	})
+}
+
+func TestTrayMemoryManagerLiveSettingsTransitionsAndStop(t *testing.T) {
+	var timers []*fakeTrayTimer
+	releases := 0
+	mgr := newTrayMemoryManager(settings.TrayMemoryModeDelayedRelease, 10*time.Millisecond, func(d time.Duration, fn func()) trayTimer {
+		ft := &fakeTrayTimer{delay: d, fn: fn}
+		timers = append(timers, ft)
+		return ft
+	}, func() {
+		releases++
+	})
+
+	mgr.OnShow()
+	mgr.OnHide()
+	if len(timers) != 1 {
+		t.Fatalf("expected 1 timer, got %d", len(timers))
+	}
+
+	// Unrelated settings update keeping delayed_release should not reset the active timer.
+	mgr.SetMode(settings.TrayMemoryModeDelayedRelease)
+	if len(timers) != 1 || timers[0].stops != 0 {
+		t.Fatalf("same-mode SetMode disrupted active timer: timers=%d stops=%d", len(timers), timers[0].stops)
+	}
+
+	// Switching to hide while hidden cancels the pending timer.
+	mgr.SetMode(settings.TrayMemoryModeHide)
+	if timers[0].stops != 1 {
+		t.Fatalf("switching to hide did not stop timer: stops=%d", timers[0].stops)
+	}
+	timers[0].fire()
+	if releases != 0 || mgr.State() != trayWindowHidden {
+		t.Fatalf("switching to hide still released window: releases=%d state=%v", releases, mgr.State())
+	}
+
+	// Switching from hide to delayed_release while hidden starts a timer.
+	mgr.SetMode(settings.TrayMemoryModeDelayedRelease)
+	if len(timers) != 2 {
+		t.Fatalf("switching hide->delayed_release did not start timer: timers=%d", len(timers))
+	}
+
+	// Switching to immediate_release while hidden stops timer and releases immediately.
+	mgr.SetMode(settings.TrayMemoryModeImmediateRelease)
+	if timers[1].stops != 1 || releases != 1 || mgr.State() != trayWindowReleased {
+		t.Fatalf("switching to immediate_release failed: stops=%d releases=%d state=%v", timers[1].stops, releases, mgr.State())
+	}
+
+	// Stop cancels pending timer and suppresses late callbacks.
+	mgr.SetMode(settings.TrayMemoryModeDelayedRelease)
+	mgr.OnShow()
+	mgr.OnHide()
+	if len(timers) != 3 {
+		t.Fatalf("expected 3rd timer, got %d", len(timers))
+	}
+	mgr.Stop()
+	timers[2].fire()
+	if timers[2].stops != 1 || releases != 1 {
+		t.Fatalf("Stop did not cancel pending release: stops=%d releases=%d", timers[2].stops, releases)
+	}
+}
+
+func TestReleaseExitGuardAndWindowBoundsValidation(t *testing.T) {
+	if !shouldInvokeOnClosed(false, false) {
+		t.Fatal("normal user close should invoke onClosed")
+	}
+	if shouldInvokeOnClosed(true, false) {
+		t.Fatal("host stop must not invoke onClosed")
+	}
+	if shouldInvokeOnClosed(false, true) {
+		t.Fatal("tray memory release must not invoke onClosed")
+	}
+	if !(windowBounds{Left: 10, Top: 20, Right: 810, Bottom: 580, Valid: true}).hasValidSize() {
+		t.Fatal("expected valid window bounds")
+	}
+	if (windowBounds{Left: 100, Top: 100, Right: 100, Bottom: 500, Valid: true}).hasValidSize() {
+		t.Fatal("zero-width bounds should not be considered valid")
+	}
+	if (windowBounds{Left: 0, Top: 0, Right: 800, Bottom: 600, Valid: false}).hasValidSize() {
+		t.Fatal("unmarked bounds should not be considered valid")
+	}
+}
+
 var _ backend = (*lifecycleBackend)(nil)
