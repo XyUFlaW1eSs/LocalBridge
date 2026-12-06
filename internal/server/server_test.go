@@ -342,3 +342,101 @@ func TestRequestLoggingLevelsAndRedaction(t *testing.T) {
 		t.Fatalf("quiet request missing at DEBUG level: %s", debugBuf.String())
 	}
 }
+
+func TestCustomLocalManagementRulesOverrideDefaultsAndPreserveBaseAndClipboardBoundaries(t *testing.T) {
+	s := New("127.0.0.1:0", 0, 0, 0, slog.New(slog.NewTextHandler(io.Discard, nil)), func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /app/", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/custom/status", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/customprefix/items", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/files/shares", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/clipboard/status", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/clipboard/latest", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("POST /api/v1/clipboard", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	})
+	s.SetAuthToken("0123456789abcdef")
+	s.SetLocalManagementRules([]string{"/api/v1/custom/status", ""}, []string{"/api/v1/customprefix/"})
+
+	for _, path := range []string{"/", "/app/", "/favicon.ico", "/api/v1/system/health", "/api/v1/custom/status", "/api/v1/customprefix/items"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected loopback GET %s to succeed with 200, got %d: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Default module rules not included in SetLocalManagementRules should now require auth,
+	// and base system capabilities + clipboard content routes must remain protected.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/v1/files/shares"},
+		{http.MethodGet, "/api/v1/clipboard/status"},
+		{http.MethodGet, "/api/v1/clipboard/latest"},
+		{http.MethodPost, "/api/v1/clipboard"},
+		{http.MethodGet, "/api/v1/system/capabilities"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.RemoteAddr = "127.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected %s %s to require auth (401), got %d", tc.method, tc.path, rec.Code)
+		}
+	}
+
+	// Remote requests to custom local management paths must still require auth.
+	remoteReq := httptest.NewRequest(http.MethodGet, "/api/v1/custom/status", nil)
+	remoteReq.RemoteAddr = "192.168.1.50:1234"
+	remoteRec := httptest.NewRecorder()
+	s.http.Handler.ServeHTTP(remoteRec, remoteReq)
+	if remoteRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected remote custom local management path to return 401, got %d", remoteRec.Code)
+	}
+}
+
+func TestCustomQuietGetRulesOverrideDefaultsAndPreserveBasePaths(t *testing.T) {
+	var infoBuf bytes.Buffer
+	s := New("127.0.0.1:0", 0, 0, 0, slog.New(slog.NewTextHandler(&infoBuf, &slog.HandlerOptions{Level: slog.LevelInfo})), func(mux *http.ServeMux) {
+		mux.HandleFunc("GET /app/assets/main.js", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/custom/poll", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("POST /api/v1/custom/poll", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/quietprefix/item", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		mux.HandleFunc("GET /api/v1/files/shares", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	})
+	s.SetQuietGetRules([]string{"/api/v1/custom/poll"}, []string{"/api/v1/quietprefix/"})
+
+	for _, target := range []string{
+		"/api/v1/system/health",
+		"/api/v1/system/capabilities",
+		"/app/assets/main.js",
+		"/api/v1/custom/poll",
+		"/api/v1/quietprefix/item",
+	} {
+		rec := httptest.NewRecorder()
+		s.http.Handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d", target, rec.Code)
+		}
+	}
+	if infoBuf.Len() != 0 {
+		t.Fatalf("expected base and custom quiet GET routes to skip INFO logging, got:\n%s", infoBuf.String())
+	}
+
+	// Non-GET on quiet path must still log at INFO.
+	s.http.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/custom/poll", nil))
+	if !strings.Contains(infoBuf.String(), "POST /api/v1/custom/poll") {
+		t.Fatalf("expected POST on quiet path to log at INFO, got: %s", infoBuf.String())
+	}
+
+	// Default quiet path omitted from custom rules should now log at INFO.
+	infoBuf.Reset()
+	s.http.Handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/files/shares", nil))
+	if !strings.Contains(infoBuf.String(), "GET /api/v1/files/shares") {
+		t.Fatalf("expected overridden default quiet path to log at INFO, got: %s", infoBuf.String())
+	}
+}

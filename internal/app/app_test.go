@@ -2,8 +2,12 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
@@ -111,4 +115,169 @@ func (unavailableAppProtector) Protect(string, []byte) ([]byte, error) {
 }
 func (unavailableAppProtector) Unprotect(string, []byte) ([]byte, error) {
 	return nil, credentials.ErrUnavailable
+}
+
+func newAppTestConfig(t *testing.T) config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Device.ID = "test-device-1"
+	cfg.Device.Name = "Test Device"
+	cfg.Device.RegistryPath = filepath.Join(dir, "devices.json")
+	cfg.Discovery.Enabled = false
+	cfg.Sync.StorePath = filepath.Join(dir, "sync.json")
+	cfg.Files.StorePath = filepath.Join(dir, "files.json")
+	cfg.Files.ShareDir = filepath.Join(dir, "shares")
+	cfg.Files.ReceiveDir = filepath.Join(dir, "receives")
+	cfg.Settings.StorePath = filepath.Join(dir, "settings.json")
+	cfg.Security.AuthEnabled = true
+	cfg.Security.BearerToken = "0123456789abcdef"
+	cfg.Security.CredentialProtection = "disabled"
+	cfg.Security.CredentialStorePath = filepath.Join(dir, "credentials.json")
+	cfg.Logging.Level = "error"
+	return cfg
+}
+
+func TestAppAggregatesModuleMetadataAndPreservesAuthBoundaries(t *testing.T) {
+	cfg := newAppTestConfig(t)
+	application, err := NewWithOptions(cfg, Options{})
+	if err != nil {
+		t.Fatalf("NewWithOptions failed: %v", err)
+	}
+
+	// Verify /api/v1/system/capabilities exposes system + module + transport capabilities.
+	capReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/capabilities", nil)
+	capReq.Header.Set("Authorization", "Bearer 0123456789abcdef")
+	capRec := httptest.NewRecorder()
+	application.server.Handler().ServeHTTP(capRec, capReq)
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/system/capabilities status = %d: %s", capRec.Code, capRec.Body.String())
+	}
+	var capBody struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if err := json.Unmarshal(capRec.Body.Bytes(), &capBody); err != nil {
+		t.Fatal(err)
+	}
+	wantCaps := []string{
+		"system.health",
+		"system.capabilities",
+		"system.config.read",
+		"sync.jobs",
+		"files.share",
+		"files.download",
+		"files.receive",
+		"files.resume",
+		"device.registry",
+		"device.pairing",
+		"device.discovery",
+		"device.token.rotate",
+		"clipboard.text.push",
+		"clipboard.text.pull",
+		"transport.http",
+	}
+	if !reflect.DeepEqual(capBody.Capabilities, wantCaps) {
+		t.Fatalf("capabilities mismatch:\ngot:  %v\nwant: %v", capBody.Capabilities, wantCaps)
+	}
+
+	// Loopback exemptions from modules must apply while clipboard content routes stay protected.
+	for _, tc := range []struct {
+		method string
+		path   string
+		remote string
+		want   int
+	}{
+		{http.MethodGet, "/api/v1/clipboard/status", "127.0.0.1:1234", http.StatusOK},
+		{http.MethodGet, "/api/v1/clipboard/status", "192.168.1.10:1234", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/clipboard/latest", "127.0.0.1:1234", http.StatusUnauthorized},
+		{http.MethodPost, "/api/v1/clipboard", "127.0.0.1:1234", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/files/shares", "127.0.0.1:1234", http.StatusOK},
+		{http.MethodGet, "/api/v1/settings", "127.0.0.1:1234", http.StatusOK},
+		{http.MethodGet, "/api/v1/devices", "127.0.0.1:1234", http.StatusUnauthorized},
+		{http.MethodGet, "/share/nonexistent-token", "192.168.1.10:1234", http.StatusNotFound},
+		{http.MethodGet, "/receive/nonexistent-token", "192.168.1.10:1234", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.RemoteAddr = tc.remote
+		rec := httptest.NewRecorder()
+		application.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("%s %s from %s: got status %d, want %d (body=%s)", tc.method, tc.path, tc.remote, rec.Code, tc.want, rec.Body.String())
+		}
+	}
+}
+
+func TestAppDisabledModulesOmitCapabilitiesAndRules(t *testing.T) {
+	cfg := newAppTestConfig(t)
+	cfg.Sync.Enabled = false
+	cfg.Files.Enabled = false
+	cfg.Clipboard.Enabled = false
+
+	application, err := NewWithOptions(cfg, Options{})
+	if err != nil {
+		t.Fatalf("NewWithOptions failed: %v", err)
+	}
+
+	capReq := httptest.NewRequest(http.MethodGet, "/api/v1/system/capabilities", nil)
+	capReq.Header.Set("Authorization", "Bearer 0123456789abcdef")
+	capRec := httptest.NewRecorder()
+	application.server.Handler().ServeHTTP(capRec, capReq)
+	if capRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/system/capabilities status = %d", capRec.Code)
+	}
+	var capBody struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if err := json.Unmarshal(capRec.Body.Bytes(), &capBody); err != nil {
+		t.Fatal(err)
+	}
+	wantCaps := []string{
+		"system.health",
+		"system.capabilities",
+		"system.config.read",
+		"device.registry",
+		"device.pairing",
+		"device.discovery",
+		"device.token.rotate",
+		"transport.http",
+	}
+	if !reflect.DeepEqual(capBody.Capabilities, wantCaps) {
+		t.Fatalf("capabilities mismatch with disabled modules:\ngot:  %v\nwant: %v", capBody.Capabilities, wantCaps)
+	}
+
+	// Disabled files/clipboard paths should no longer be treated as public or loopback-exempt.
+	for _, tc := range []struct {
+		path   string
+		remote string
+		want   int
+	}{
+		{"/share/nonexistent-token", "192.168.1.10:1234", http.StatusUnauthorized},
+		{"/receive/nonexistent-token", "192.168.1.10:1234", http.StatusUnauthorized},
+		{"/api/v1/clipboard/status", "127.0.0.1:1234", http.StatusUnauthorized},
+		{"/api/v1/files/shares", "127.0.0.1:1234", http.StatusUnauthorized},
+		{"/api/v1/settings", "127.0.0.1:1234", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.RemoteAddr = tc.remote
+		rec := httptest.NewRecorder()
+		application.server.Handler().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("GET %s from %s: got status %d, want %d", tc.path, tc.remote, rec.Code, tc.want)
+		}
+	}
+}
+
+func TestAssembleCapabilitiesDeduplicatesAndPreservesOrder(t *testing.T) {
+	got := assembleCapabilities([]string{"device.registry", "system.health", "custom.cap", "custom.cap", " "}, true)
+	want := []string{
+		"system.health",
+		"system.capabilities",
+		"system.config.read",
+		"device.registry",
+		"custom.cap",
+		"transport.https",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("assembleCapabilities mismatch:\ngot:  %v\nwant: %v", got, want)
+	}
 }

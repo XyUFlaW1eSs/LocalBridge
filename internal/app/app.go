@@ -86,21 +86,6 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		}
 		enabledModules = append(enabledModules, "sync")
 	}
-	capabilities := []string{"system.health", "system.capabilities", "system.config.read", "device.registry", "device.pairing", "device.discovery", "device.token.rotate"}
-	if cfg.Sync.Enabled {
-		capabilities = append(capabilities, "sync.jobs")
-	}
-	if cfg.Clipboard.Enabled {
-		capabilities = append(capabilities, "clipboard.text.push", "clipboard.text.pull")
-	}
-	if cfg.Files.Enabled {
-		capabilities = append(capabilities, "files.share", "files.download", "files.receive", "files.resume")
-	}
-	if cfg.Server.TLSEnabled {
-		capabilities = append(capabilities, "transport.https")
-	} else {
-		capabilities = append(capabilities, "transport.http")
-	}
 	settings, err := settingsModule.New(cfg.Settings, log.With("module", "settings"))
 	if err != nil {
 		return nil, err
@@ -130,7 +115,7 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 			return resolution.BaseURL
 		})
 	}
-	devices, err := deviceModule.NewWithProtector(cfg.Device, cfg.Security, cfg.Discovery, cfg.Server.Port, capabilities, bus, jobStore, log.With("module", "device"), protection.Protector, protection.Enabled)
+	devices, err := deviceModule.NewWithProtector(cfg.Device, cfg.Security, cfg.Discovery, cfg.Server.Port, nil, bus, jobStore, log.With("module", "device"), protection.Protector, protection.Enabled)
 	if err != nil {
 		return nil, err
 	}
@@ -163,13 +148,18 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	if err := manager.Register(nativeModule); err != nil {
 		return nil, err
 	}
+	meta := manager.AggregateMetadata()
+	capabilities := assembleCapabilities(meta.Capabilities, cfg.Server.TLSEnabled)
+	devices.SetCapabilities(capabilities)
 	srv := server.NewWithTLS(cfg.Server.Address(), cfg.Server.ReadTimeout, cfg.Server.WriteTimeout, cfg.Server.IdleTimeout, log.With("module", "http"), func(mux *http.ServeMux) {
 		manager.Routes(mux)
 		web.Routes(mux)
 	}, tlsConfig)
 	srv.SetAuthToken(authToken(cfg))
 	srv.SetPeerTokenValidator(devices.ValidatePeerToken)
-	srv.SetPublicPathPrefixes("/share/", "/receive/")
+	srv.SetPublicPathPrefixes(meta.PublicPathPrefixes...)
+	srv.SetLocalManagementRules(meta.LocalManagementPaths, meta.LocalManagementPrefixes)
+	srv.SetQuietGetRules(meta.QuietGetPaths, meta.QuietGetPrefixes)
 	srv.SetRuntimeInfo(server.RuntimeInfo{Version: version.Value, DeviceID: cfg.Device.ID, DeviceName: cfg.Device.Name, Capabilities: capabilities})
 	srv.SetRuntimeConfig(diagnosticConfig.Diagnostics())
 	return &App{
@@ -185,6 +175,31 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		modules:  enabledModules,
 		exit:     exitRequests,
 	}, nil
+}
+
+func assembleCapabilities(moduleCapabilities []string, tlsEnabled bool) []string {
+	transportCap := "transport.http"
+	if tlsEnabled {
+		transportCap = "transport.https"
+	}
+	raw := make([]string, 0, 3+len(moduleCapabilities)+1)
+	raw = append(raw, "system.health", "system.capabilities", "system.config.read")
+	raw = append(raw, moduleCapabilities...)
+	raw = append(raw, transportCap)
+	seen := make(map[string]struct{}, len(raw))
+	result := make([]string, 0, len(raw))
+	for _, cap := range raw {
+		cap = strings.TrimSpace(cap)
+		if cap == "" {
+			continue
+		}
+		if _, ok := seen[cap]; ok {
+			continue
+		}
+		seen[cap] = struct{}{}
+		result = append(result, cap)
+	}
+	return result
 }
 
 func resolveConfigCredentials(cfg config.Config, protector credentials.Protector) (config.Config, credentials.Protection, error) {

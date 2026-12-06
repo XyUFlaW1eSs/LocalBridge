@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -12,6 +13,19 @@ type Module interface {
 	Start(context.Context) error
 	Stop(context.Context) error
 	Routes(*http.ServeMux)
+}
+
+type Metadata struct {
+	Capabilities            []string
+	PublicPathPrefixes      []string
+	LocalManagementPaths    []string
+	LocalManagementPrefixes []string
+	QuietGetPaths           []string
+	QuietGetPrefixes        []string
+}
+
+type MetadataProvider interface {
+	Metadata() Metadata
 }
 
 type Manager struct {
@@ -65,4 +79,47 @@ func (m *Manager) Routes(mux *http.ServeMux) {
 	for _, mod := range m.modules {
 		mod.Routes(mux)
 	}
+}
+
+func (m *Manager) AggregateMetadata() Metadata {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	var result Metadata
+	capSeen := make(map[string]struct{})
+	publicSeen := make(map[string]struct{})
+	localPathSeen := make(map[string]struct{})
+	localPrefixSeen := make(map[string]struct{})
+	quietPathSeen := make(map[string]struct{})
+	quietPrefixSeen := make(map[string]struct{})
+
+	for _, mod := range m.modules {
+		provider, ok := mod.(MetadataProvider)
+		if !ok {
+			continue
+		}
+		meta := provider.Metadata()
+		result.Capabilities = appendUnique(result.Capabilities, capSeen, meta.Capabilities)
+		result.PublicPathPrefixes = appendUnique(result.PublicPathPrefixes, publicSeen, meta.PublicPathPrefixes)
+		result.LocalManagementPaths = appendUnique(result.LocalManagementPaths, localPathSeen, meta.LocalManagementPaths)
+		result.LocalManagementPrefixes = appendUnique(result.LocalManagementPrefixes, localPrefixSeen, meta.LocalManagementPrefixes)
+		result.QuietGetPaths = appendUnique(result.QuietGetPaths, quietPathSeen, meta.QuietGetPaths)
+		result.QuietGetPrefixes = appendUnique(result.QuietGetPrefixes, quietPrefixSeen, meta.QuietGetPrefixes)
+	}
+	return result
+}
+
+func appendUnique(dst []string, seen map[string]struct{}, values []string) []string {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		dst = append(dst, value)
+	}
+	return dst
 }

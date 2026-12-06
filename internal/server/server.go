@@ -19,16 +19,35 @@ import (
 )
 
 type Server struct {
-	logger             *slog.Logger
-	http               *http.Server
-	authToken          string
-	peerTokenValidator func(string) bool
-	publicPathPrefixes []string
-	runtimeInfo        RuntimeInfo
-	runtimeConfig      any
-	tlsEnabled         bool
-	tlsFingerprint     string
+	logger                    *slog.Logger
+	http                      *http.Server
+	authToken                 string
+	peerTokenValidator        func(string) bool
+	publicPathPrefixes        []string
+	localManagementConfigured bool
+	localManagementPaths      []string
+	localManagementPrefixes   []string
+	quietGetConfigured        bool
+	quietGetPaths             []string
+	quietGetPrefixes          []string
+	runtimeInfo               RuntimeInfo
+	runtimeConfig             any
+	tlsEnabled                bool
+	tlsFingerprint            string
 }
+
+var (
+	defaultLocalManagementPaths    = []string{"/api/v1/settings", "/api/v1/clipboard/status"}
+	defaultLocalManagementPrefixes = []string{"/api/v1/files/", "/api/v1/settings/"}
+	defaultQuietGetPaths           = []string{
+		"/api/v1/files/shares",
+		"/api/v1/files/receives",
+		"/api/v1/files/receivers/active",
+		"/api/v1/files/events",
+		"/api/v1/clipboard/status",
+		"/api/v1/settings",
+	}
+)
 
 type TLSConfig struct {
 	Enabled     bool
@@ -119,7 +138,7 @@ func NewWithTLS(address string, readTimeout, writeTimeout, idleTimeout time.Dura
 	if routes != nil {
 		routes(mux)
 	}
-	handler := requestIDMiddleware(requestLogging(logger, browserSecurityMiddleware(s, authentication(s, mux))))
+	handler := requestIDMiddleware(requestLogging(logger, s, browserSecurityMiddleware(s, authentication(s, mux))))
 	serverConfig := &http.Server{Addr: address, Handler: handler, ReadTimeout: readTimeout, WriteTimeout: writeTimeout, IdleTimeout: idleTimeout}
 	if tlsConfig.Enabled {
 		serverConfig.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS13, Certificates: []tls.Certificate{tlsConfig.Certificate}}
@@ -150,12 +169,32 @@ func (s *Server) SetPeerTokenValidator(validator func(string) bool) { s.peerToke
 // authentication is enabled. Every handler under these prefixes must perform
 // its own bearer-like capability-token validation.
 func (s *Server) SetPublicPathPrefixes(prefixes ...string) {
-	s.publicPathPrefixes = append([]string(nil), prefixes...)
+	s.publicPathPrefixes = cleanRuleList(prefixes)
+}
+
+// SetLocalManagementRules configures the module-owned exact paths and path
+// prefixes exempt from management authentication on loopback requests. Base
+// web paths remain exempt regardless of the supplied rules.
+func (s *Server) SetLocalManagementRules(paths, prefixes []string) {
+	s.localManagementConfigured = true
+	s.localManagementPaths = cleanRuleList(paths)
+	s.localManagementPrefixes = cleanRuleList(prefixes)
+}
+
+// SetQuietGetRules configures the module-owned GET/HEAD paths and path
+// prefixes logged at DEBUG rather than INFO on 2xx/3xx responses. Base web and
+// system paths remain quiet regardless of the supplied rules.
+func (s *Server) SetQuietGetRules(paths, prefixes []string) {
+	s.quietGetConfigured = true
+	s.quietGetPaths = cleanRuleList(paths)
+	s.quietGetPrefixes = cleanRuleList(prefixes)
 }
 
 func (s *Server) SetRuntimeInfo(info RuntimeInfo) { s.runtimeInfo = info }
 
 func (s *Server) SetRuntimeConfig(value any) { s.runtimeConfig = value }
+
+func (s *Server) Handler() http.Handler { return s.http.Handler }
 
 func (s *Server) Start() error {
 	attrs := []any{"address", s.http.Addr, "scheme", s.Scheme()}
@@ -179,13 +218,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return s.http.Shutdown(ctx)
 }
 
-func requestLogging(logger *slog.Logger, next http.Handler) http.Handler {
+func requestLogging(logger *slog.Logger, s *Server, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		capture := &responseCapture{ResponseWriter: w}
 		next.ServeHTTP(capture, r)
 		status := capture.status()
-		level := requestLogLevel(r.Method, r.URL.Path, status)
+		level := s.requestLogLevel(r.Method, r.URL.Path, status)
 		if !logger.Enabled(r.Context(), level) {
 			return
 		}
@@ -207,39 +246,30 @@ func requestLogging(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-func requestLogLevel(method, path string, status int) slog.Level {
+func (s *Server) requestLogLevel(method, path string, status int) slog.Level {
 	switch {
 	case status >= 500:
 		return slog.LevelError
 	case status >= 400:
 		return slog.LevelWarn
-	case isQuietRequestPath(method, path):
+	case s.isQuietRequestPath(method, path):
 		return slog.LevelDebug
 	default:
 		return slog.LevelInfo
 	}
 }
 
-func isQuietRequestPath(method, path string) bool {
+func (s *Server) isQuietRequestPath(method, path string) bool {
 	if method != http.MethodGet && method != http.MethodHead {
 		return false
 	}
-	if path == "/" || path == "/favicon.ico" || path == "/app" || strings.HasPrefix(path, "/app/") {
+	if isBaseWebPath(path) || isBaseSystemQuietPath(path) {
 		return true
 	}
-	switch path {
-	case "/api/v1/system/health",
-		"/api/v1/system/capabilities",
-		"/api/v1/files/shares",
-		"/api/v1/files/receives",
-		"/api/v1/files/receivers/active",
-		"/api/v1/files/events",
-		"/api/v1/clipboard/status",
-		"/api/v1/settings":
-		return true
-	default:
-		return false
+	if !s.quietGetConfigured {
+		return matchPathOrPrefix(path, defaultQuietGetPaths, nil)
 	}
+	return matchPathOrPrefix(path, s.quietGetPaths, s.quietGetPrefixes)
 }
 
 func remoteHost(addr string) string {
@@ -343,7 +373,55 @@ func authentication(s *Server, next http.Handler) http.Handler {
 }
 
 func (s *Server) isLocalManagementPath(path string) bool {
-	return path == "/" || path == "/favicon.ico" || path == "/app" || strings.HasPrefix(path, "/app/") || strings.HasPrefix(path, "/api/v1/files/") || path == "/api/v1/settings" || strings.HasPrefix(path, "/api/v1/settings/") || path == "/api/v1/clipboard/status"
+	if isBaseWebPath(path) {
+		return true
+	}
+	if !s.localManagementConfigured {
+		return matchPathOrPrefix(path, defaultLocalManagementPaths, defaultLocalManagementPrefixes)
+	}
+	return matchPathOrPrefix(path, s.localManagementPaths, s.localManagementPrefixes)
+}
+
+func isBaseWebPath(path string) bool {
+	return path == "/" || path == "/favicon.ico" || path == "/app" || strings.HasPrefix(path, "/app/")
+}
+
+func isBaseSystemQuietPath(path string) bool {
+	return path == "/api/v1/system/health" || path == "/api/v1/system/capabilities"
+}
+
+func matchPathOrPrefix(path string, paths, prefixes []string) bool {
+	for _, exact := range paths {
+		if path == exact {
+			return true
+		}
+	}
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanRuleList(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	return result
 }
 
 func requestIsLoopback(r *http.Request) bool {
