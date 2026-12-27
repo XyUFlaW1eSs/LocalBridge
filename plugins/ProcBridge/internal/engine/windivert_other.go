@@ -37,6 +37,6 @@ func newWinDivertDriver(
 	return nil, errors.New("windivert only supported on windows")
 }
 
-func (w *winDivertDriver) Start() error { return errors.New("windivert only supported on windows") }
-func (w *winDivertDriver) Stop() error  { return nil }
+func (w *winDivertDriver) Start() error                                                    { return errors.New("windivert only supported on windows") }
+func (w *winDivertDriver) Stop() error                                                     { return nil }
 func (w *winDivertDriver) InjectInboundUDP(netip.Addr, uint16, netip.Addr, uint16, []byte) {}

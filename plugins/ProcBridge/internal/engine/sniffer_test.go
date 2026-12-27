@@ -25,11 +25,11 @@ func buildMinimalTLSClientHello(sni string) []byte {
 	exts = append(exts, extData...)
 
 	var body []byte
-	body = append(body, 0x03, 0x03)              // legacy version TLS 1.2
-	body = append(body, make([]byte, 32)...)     // random
-	body = append(body, 0x00)                    // session id len
-	body = append(body, 0x00, 0x02, 0x13, 0x01)  // cipher suites
-	body = append(body, 0x01, 0x00)              // compression methods
+	body = append(body, 0x03, 0x03)             // legacy version TLS 1.2
+	body = append(body, make([]byte, 32)...)    // random
+	body = append(body, 0x00)                   // session id len
+	body = append(body, 0x00, 0x02, 0x13, 0x01) // cipher suites
+	body = append(body, 0x01, 0x00)             // compression methods
 	body = binary.BigEndian.AppendUint16(body, uint16(len(exts)))
 	body = append(body, exts...)
 

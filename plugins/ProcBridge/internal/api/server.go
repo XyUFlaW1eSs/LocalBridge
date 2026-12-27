@@ -186,15 +186,15 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
 	st := s.engine.Status()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"version":        s.version,
-		"brand":          cfg.Brand,
-		"running":        st.Running,
-		"mode":           st.Mode,
-		"driver_ready":   st.Driver.Available,
-		"is_admin":       st.Driver.Elevated,
-		"auth_required":  !cfg.API.DisableAuthOnLoopback,
-		"active_conns":   st.ActiveConnections,
+		"ok":            true,
+		"version":       s.version,
+		"brand":         cfg.Brand,
+		"running":       st.Running,
+		"mode":          st.Mode,
+		"driver_ready":  st.Driver.Available,
+		"is_admin":      st.Driver.Elevated,
+		"auth_required": !cfg.API.DisableAuthOnLoopback,
+		"active_conns":  st.ActiveConnections,
 	})
 }
 

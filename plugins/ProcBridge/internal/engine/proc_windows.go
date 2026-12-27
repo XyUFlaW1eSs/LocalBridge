@@ -19,11 +19,11 @@ import (
 )
 
 const (
-	afInet                = 2
-	tcpTableOwnerPIDAll   = 5
-	udpTableOwnerPID      = 1
-	pidCacheTTL           = 5 * time.Second
-	tableRefreshMinGap    = 80 * time.Millisecond
+	afInet              = 2
+	tcpTableOwnerPIDAll = 5
+	udpTableOwnerPID    = 1
+	pidCacheTTL         = 5 * time.Second
+	tableRefreshMinGap  = 80 * time.Millisecond
 )
 
 var (
@@ -48,12 +48,12 @@ type cachedProc struct {
 }
 
 type ProcessResolver struct {
-	mu           sync.RWMutex
-	pidCache     map[uint32]cachedProc
-	tcpPortPID   map[uint16]uint32
-	udpPortPID   map[uint16]uint32
-	lastTCPSync  time.Time
-	lastUDPSync  time.Time
+	mu          sync.RWMutex
+	pidCache    map[uint32]cachedProc
+	tcpPortPID  map[uint16]uint32
+	udpPortPID  map[uint16]uint32
+	lastTCPSync time.Time
+	lastUDPSync time.Time
 }
 
 func NewProcessResolver() *ProcessResolver {

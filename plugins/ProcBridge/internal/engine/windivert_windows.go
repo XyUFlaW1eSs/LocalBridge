@@ -21,12 +21,12 @@ import (
 )
 
 const (
-	winDivertLayerNetwork  = 0
-	winDivertShutdownBoth  = 3
-	winDivertFlagOutbound  = 0x01
-	winDivertFlagLoopback  = 0x02
-	winDivertFlagImpostor  = 0x04
-	winDivertFlagIPv6      = 0x08
+	winDivertLayerNetwork = 0
+	winDivertShutdownBoth = 3
+	winDivertFlagOutbound = 0x01
+	winDivertFlagLoopback = 0x02
+	winDivertFlagImpostor = 0x04
+	winDivertFlagIPv6     = 0x08
 )
 
 // winDivertAddress mirrors WINDIVERT_ADDRESS (80 bytes on WinDivert 2.2 x64).
@@ -99,25 +99,25 @@ func buildDriverSearchDirs(customDir string) []string {
 }
 
 type winDivertDriver struct {
-	dll                 *windows.LazyDLL
-	procOpen            *windows.LazyProc
-	procRecv            *windows.LazyProc
-	procSend            *windows.LazyProc
-	procShutdown        *windows.LazyProc
-	procClose           *windows.LazyProc
-	procCalcChecksums   *windows.LazyProc
-	handle              windows.Handle
-	mu                  sync.Mutex
-	sendMu              sync.Mutex
-	stopCh              chan struct{}
-	stopOnce            sync.Once
-	wg                  sync.WaitGroup
+	dll               *windows.LazyDLL
+	procOpen          *windows.LazyProc
+	procRecv          *windows.LazyProc
+	procSend          *windows.LazyProc
+	procShutdown      *windows.LazyProc
+	procClose         *windows.LazyProc
+	procCalcChecksums *windows.LazyProc
+	handle            windows.Handle
+	mu                sync.Mutex
+	sendMu            sync.Mutex
+	stopCh            chan struct{}
+	stopOnce          sync.Once
+	wg                sync.WaitGroup
 
-	resolver  *ProcessResolver
-	getState  func() (*Matcher, *FakeIPPool, config.EngineConfig)
-	tcpRelay  *TCPRelay
-	udpRelay  *UDPRelay
-	logger    *slog.Logger
+	resolver *ProcessResolver
+	getState func() (*Matcher, *FakeIPPool, config.EngineConfig)
+	tcpRelay *TCPRelay
+	udpRelay *UDPRelay
+	logger   *slog.Logger
 
 	matchedCount  *atomic.Int64
 	bypassedCount *atomic.Int64

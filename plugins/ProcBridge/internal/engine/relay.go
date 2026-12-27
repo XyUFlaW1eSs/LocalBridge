@@ -35,23 +35,23 @@ type NATEntry struct {
 }
 
 type ConnectionSnapshot struct {
-	ID          string    `json:"id"`
-	Protocol    string    `json:"protocol"`
-	PID         uint32    `json:"pid"`
-	ProcessName string    `json:"process_name"`
-	TargetHost  string    `json:"target_host"`
-	TargetPort  uint16    `json:"target_port"`
-	OrigDstIP   string    `json:"orig_dst_ip"`
-	SniffedBy   string    `json:"sniffed_by,omitempty"`
-	RuleID      string    `json:"rule_id"`
-	RuleName    string    `json:"rule_name,omitempty"`
-	UpstreamID  string    `json:"upstream_id"`
-	Active      bool      `json:"active"`
-	BytesUp     int64     `json:"bytes_up"`
-	BytesDown   int64     `json:"bytes_down"`
-	StartedAt   time.Time `json:"started_at"`
+	ID          string     `json:"id"`
+	Protocol    string     `json:"protocol"`
+	PID         uint32     `json:"pid"`
+	ProcessName string     `json:"process_name"`
+	TargetHost  string     `json:"target_host"`
+	TargetPort  uint16     `json:"target_port"`
+	OrigDstIP   string     `json:"orig_dst_ip"`
+	SniffedBy   string     `json:"sniffed_by,omitempty"`
+	RuleID      string     `json:"rule_id"`
+	RuleName    string     `json:"rule_name,omitempty"`
+	UpstreamID  string     `json:"upstream_id"`
+	Active      bool       `json:"active"`
+	BytesUp     int64      `json:"bytes_up"`
+	BytesDown   int64      `json:"bytes_down"`
+	StartedAt   time.Time  `json:"started_at"`
 	ClosedAt    *time.Time `json:"closed_at,omitempty"`
-	Error       string    `json:"error,omitempty"`
+	Error       string     `json:"error,omitempty"`
 }
 
 type UpstreamLookupFunc func(id string) (config.Upstream, bool)
@@ -426,12 +426,12 @@ type udpKey struct {
 }
 
 type udpSession struct {
-	assoc     *SOCKS5UDPAssoc
-	lastUsed  atomic.Int64
-	srcIP     netip.Addr
-	srcPort   uint16
-	dstMapMu  sync.RWMutex
-	hostToIP  map[string]netip.Addr
+	assoc    *SOCKS5UDPAssoc
+	lastUsed atomic.Int64
+	srcIP    netip.Addr
+	srcPort  uint16
+	dstMapMu sync.RWMutex
+	hostToIP map[string]netip.Addr
 }
 
 func NewUDPRelay(
