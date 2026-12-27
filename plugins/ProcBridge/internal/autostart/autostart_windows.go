@@ -29,7 +29,10 @@ func Sync(autostartKey string, exePath string, dataDir string, cfg config.AutoSt
 		return nil
 	}
 
-	args := make([]string, 0, 4)
+	args := make([]string, 0, 5)
+	if cfg.MinimizeToTray {
+		args = append(args, "-minimized")
+	}
 	if autoStartEngine {
 		args = append(args, "-auto-start-engine")
 	}

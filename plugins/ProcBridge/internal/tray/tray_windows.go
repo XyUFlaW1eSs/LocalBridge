@@ -32,9 +32,10 @@ const (
 	tpmBottom   = 0x0020
 	tpmRightBtn = 0x0002
 
-	cmdOpenUI = 1001
-	cmdToggle = 1002
-	cmdQuit   = 1003
+	cmdOpenWindow  = 1001
+	cmdOpenBrowser = 1002
+	cmdToggle      = 1003
+	cmdQuit        = 1004
 )
 
 var (
@@ -101,6 +102,7 @@ type Callbacks struct {
 	Tooltip       string
 	ConsoleURL    string
 	IsRunning     func() bool
+	OnOpenWindow  func()
 	OnToggleProxy func()
 	OnQuit        func()
 }
@@ -185,8 +187,12 @@ func trayWndProc(hwnd uintptr, umsg uint32, wParam, lParam uintptr) uintptr {
 	case wmTrayCallback:
 		switch uint32(lParam) {
 		case wmLButtonDblClk:
-			if ctrl != nil && ctrl.cb.ConsoleURL != "" {
-				openBrowser(ctrl.cb.ConsoleURL)
+			if ctrl != nil {
+				if ctrl.cb.OnOpenWindow != nil {
+					go ctrl.cb.OnOpenWindow()
+				} else if ctrl.cb.ConsoleURL != "" {
+					openBrowser(ctrl.cb.ConsoleURL)
+				}
 			}
 		case wmRButtonUp:
 			if ctrl != nil {
@@ -197,7 +203,13 @@ func trayWndProc(hwnd uintptr, umsg uint32, wParam, lParam uintptr) uintptr {
 	case wmCommand:
 		if ctrl != nil {
 			switch uint16(wParam & 0xFFFF) {
-			case cmdOpenUI:
+			case cmdOpenWindow:
+				if ctrl.cb.OnOpenWindow != nil {
+					go ctrl.cb.OnOpenWindow()
+				} else if ctrl.cb.ConsoleURL != "" {
+					openBrowser(ctrl.cb.ConsoleURL)
+				}
+			case cmdOpenBrowser:
 				if ctrl.cb.ConsoleURL != "" {
 					openBrowser(ctrl.cb.ConsoleURL)
 				}
@@ -228,7 +240,8 @@ func showContextMenu(hwnd uintptr, ctrl *Controller) {
 	}
 	defer procDestroyMenu.Call(menu)
 
-	openLabel, _ := syscall.UTF16PtrFromString("打开控制台 / Open Console")
+	openWinLabel, _ := syscall.UTF16PtrFromString("打开主窗口 / Open Window")
+	openBrowserLabel, _ := syscall.UTF16PtrFromString("在浏览器中打开 / Open in Browser")
 	toggleText := "启动代理引擎 / Start Proxy"
 	if ctrl.cb.IsRunning != nil && ctrl.cb.IsRunning() {
 		toggleText = "停止代理引擎 / Stop Proxy"
@@ -236,7 +249,8 @@ func showContextMenu(hwnd uintptr, ctrl *Controller) {
 	toggleLabel, _ := syscall.UTF16PtrFromString(toggleText)
 	quitLabel, _ := syscall.UTF16PtrFromString("退出 / Quit")
 
-	_, _, _ = procAppendMenuW.Call(menu, mfString, cmdOpenUI, uintptr(unsafe.Pointer(openLabel)))
+	_, _, _ = procAppendMenuW.Call(menu, mfString, cmdOpenWindow, uintptr(unsafe.Pointer(openWinLabel)))
+	_, _, _ = procAppendMenuW.Call(menu, mfString, cmdOpenBrowser, uintptr(unsafe.Pointer(openBrowserLabel)))
 	_, _, _ = procAppendMenuW.Call(menu, mfString, cmdToggle, uintptr(unsafe.Pointer(toggleLabel)))
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	_, _, _ = procAppendMenuW.Call(menu, mfString, cmdQuit, uintptr(unsafe.Pointer(quitLabel)))

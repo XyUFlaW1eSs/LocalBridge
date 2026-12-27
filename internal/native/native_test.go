@@ -757,4 +757,30 @@ func TestReleaseExitGuardAndWindowBoundsValidation(t *testing.T) {
 	}
 }
 
+func TestResolveWebViewDataPathIsolation(t *testing.T) {
+	userPath := resolveWebViewDataPath(`C:\Users\Alice\AppData\Local`, `C:\Users\Alice\AppData\Roaming`, `C:\Temp`, false)
+	adminPath := resolveWebViewDataPath(`C:\Users\Alice\AppData\Local`, `C:\Users\Alice\AppData\Roaming`, `C:\Temp`, true)
+	if userPath == adminPath {
+		t.Fatalf("standard and elevated WebView2 data paths must be isolated: %q", userPath)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(userPath), "/LocalBridge/WebView2/user") {
+		t.Fatalf("unexpected user data path: %q", userPath)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(adminPath), "/LocalBridge/WebView2/elevated") {
+		t.Fatalf("unexpected elevated data path: %q", adminPath)
+	}
+
+	// Falls back to appData when localAppData is empty
+	fallbackPath := resolveWebViewDataPath("", `C:\Users\Alice\AppData\Roaming`, `C:\Temp`, false)
+	if !strings.HasSuffix(filepath.ToSlash(fallbackPath), "/LocalBridge/WebView2/user") {
+		t.Fatalf("unexpected appdata fallback path: %q", fallbackPath)
+	}
+
+	// Session fallback creates a PID-scoped sibling directory
+	sessPath := sessionWebViewDataPath(userPath, 4242)
+	if !strings.HasSuffix(filepath.ToSlash(sessPath), "/LocalBridge/WebView2/session-4242") {
+		t.Fatalf("unexpected session fallback path: %q", sessPath)
+	}
+}
+
 var _ backend = (*lifecycleBackend)(nil)

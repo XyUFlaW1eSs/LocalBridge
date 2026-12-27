@@ -6,6 +6,7 @@ type Callbacks struct {
 	Tooltip       string
 	ConsoleURL    string
 	IsRunning     func() bool
+	OnOpenWindow  func()
 	OnToggleProxy func()
 	OnQuit        func()
 }

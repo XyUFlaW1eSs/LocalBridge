@@ -19,6 +19,7 @@ import (
 	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/api"
 	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/brand"
 	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/config"
+	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/desktop"
 	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/engine"
 	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/tray"
 	"github.com/XyUFlaW1eSs/LocalBridge/plugins/ProcBridge/internal/webui"
@@ -36,8 +37,9 @@ func main() {
 		flagBrand           = flag.String("brand", "", "optional external brand.json override")
 		flagDataDir         = flag.String("data-dir", "", "data directory for config.json and api.token")
 		flagListen          = flag.String("listen", "", "override API listen address (e.g. 127.0.0.1:39200)")
-		flagHeadless        = flag.Bool("headless", false, "run without system tray icon (sidecar mode)")
+		flagHeadless        = flag.Bool("headless", false, "run without system tray or desktop window (sidecar mode)")
 		flagNoTray          = flag.Bool("no-tray", false, "disable system tray icon")
+		flagMinimized       = flag.Bool("minimized", false, "start minimized to tray without opening main window")
 		flagAutoStartEngine = flag.Bool("auto-start-engine", false, "immediately start proxy engine on startup")
 		flagSelfTest        = flag.Bool("self-test", false, "verify brand, config, and driver probe then exit")
 		flagVersion         = flag.Bool("version", false, "print version and exit")
@@ -128,12 +130,28 @@ func main() {
 
 	var httpServer *http.Server
 	var trayCtrl *tray.Controller
+	var winHost *desktop.Host
 
 	triggerShutdown := func() {
 		cancel()
+		if winHost != nil {
+			winHost.Close()
+		}
 		if trayCtrl != nil {
 			trayCtrl.Close()
 		}
+	}
+
+	if !*flagHeadless {
+		winHost = desktop.NewHost(desktop.Options{
+			Title:       cfg.Brand.DisplayNameZH,
+			DataDirName: cfg.Brand.DataDirName,
+			MinimizeToTray: func() bool {
+				return store.Get().AutoStart.MinimizeToTray && !*flagNoTray
+			},
+			OnClosed: triggerShutdown,
+			Logger:   logger,
+		})
 	}
 
 	apiSrv := api.NewServer(api.ServerOptions{
@@ -188,14 +206,23 @@ func main() {
 		}
 	}
 
+	consoleURL := "http://" + listenAddr + "/#token=" + tok
+	openNativeWindow := func() {
+		if winHost != nil {
+			if err := winHost.Open(consoleURL); err != nil {
+				logger.Warn("native WebView2 window unavailable", "err", err)
+			}
+		}
+	}
+
 	useTray := !*flagHeadless && !*flagNoTray
 	if useTray {
-		consoleURL := "http://" + listenAddr + "/#token=" + tok
 		trayReady := make(chan *tray.Controller, 1)
 		go tray.Run(tray.Callbacks{
-			Tooltip:    cfg.Brand.DisplayNameZH,
-			ConsoleURL: consoleURL,
-			IsRunning:  func() bool { return mgr.Status().Running },
+			Tooltip:      cfg.Brand.DisplayNameZH,
+			ConsoleURL:   consoleURL,
+			IsRunning:    func() bool { return mgr.Status().Running },
+			OnOpenWindow: openNativeWindow,
 			OnToggleProxy: func() {
 				if mgr.Status().Running {
 					_ = mgr.Stop()
@@ -210,9 +237,16 @@ func main() {
 		trayCtrl = <-trayReady
 	}
 
+	if !*flagHeadless && !*flagMinimized {
+		go openNativeWindow()
+	}
+
 	<-ctx.Done()
 	logger.Info("shutting down gracefully", "brand", cfg.Brand.AppName)
 	_ = mgr.Stop()
+	if winHost != nil {
+		winHost.Close()
+	}
 	if trayCtrl != nil {
 		trayCtrl.Close()
 	}
