@@ -33,29 +33,29 @@ import (
 )
 
 type App struct {
-	cfg      config.Config
-	logger   *slog.Logger
-	bus      *eventbus.Bus
-	manager  *module.Manager
-	server   *server.Server
-	files    *fileModule.Module
-	settings *settingsModule.Module
+	cfg        config.Config
+	logger     *slog.Logger
+	bus        *eventbus.Bus
+	manager    *module.Manager
+	server     *server.Server
+	files      *fileModule.Module
+	settings   *settingsModule.Module
 	plugins    *pluginsModule.Module
 	airdrop    *airdropModule.Module
 	procbridge *procbridgeModule.Module
 	resolver   *network.Resolver
-	native   *native.Module
-	modules  []string
-	exit     chan struct{}
+	native     *native.Module
+	modules    []string
+	exit       chan struct{}
 }
 
 type Options struct {
-	ConfigPath            string
-	Executable            string
-	Protector             credentials.Protector
-	AirDropPipe           airdropModule.PipeClient
-	AirDropRestorer       airdropModule.Restorer
-	AirDropEngine         airdropModule.EngineRunner
+	ConfigPath               string
+	Executable               string
+	Protector                credentials.Protector
+	AirDropPipe              airdropModule.PipeClient
+	AirDropRestorer          airdropModule.Restorer
+	AirDropEngine            airdropModule.EngineRunner
 	AirDropAppleID           airdropModule.AppleIDManager
 	AirDropRuntimeManager    pluginsModule.RuntimeManager
 	ProcBridgeClient         procbridgeModule.SidecarClient
@@ -308,20 +308,20 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	srv.SetRuntimeInfo(server.RuntimeInfo{Version: version.Value, DeviceID: cfg.Device.ID, DeviceName: cfg.Device.Name, Capabilities: capabilities})
 	srv.SetRuntimeConfig(diagnosticConfig.Diagnostics())
 	return &App{
-		cfg:      cfg,
-		logger:   appLog,
-		bus:      bus,
-		manager:  manager,
-		server:   srv,
-		files:    files,
-		settings: settings,
+		cfg:        cfg,
+		logger:     appLog,
+		bus:        bus,
+		manager:    manager,
+		server:     srv,
+		files:      files,
+		settings:   settings,
 		plugins:    pluginsMod,
 		airdrop:    airdropMod,
 		procbridge: procbridgeMod,
 		resolver:   addressResolver,
-		native:   nativeModule,
-		modules:  enabledModules,
-		exit:     exitRequests,
+		native:     nativeModule,
+		modules:    enabledModules,
+		exit:       exitRequests,
 	}, nil
 }
 
