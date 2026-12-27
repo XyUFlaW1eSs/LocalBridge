@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -15,9 +16,11 @@ import (
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/logger"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/module"
+	airdropModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/airdrop"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/clipboard"
 	deviceModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/device"
 	fileModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/files"
+	pluginsModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/plugins"
 	settingsModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
 	syncModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/sync"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/native"
@@ -36,6 +39,8 @@ type App struct {
 	server   *server.Server
 	files    *fileModule.Module
 	settings *settingsModule.Module
+	plugins  *pluginsModule.Module
+	airdrop  *airdropModule.Module
 	resolver *network.Resolver
 	native   *native.Module
 	modules  []string
@@ -43,9 +48,14 @@ type App struct {
 }
 
 type Options struct {
-	ConfigPath string
-	Executable string
-	Protector  credentials.Protector
+	ConfigPath            string
+	Executable            string
+	Protector             credentials.Protector
+	AirDropPipe           airdropModule.PipeClient
+	AirDropRestorer       airdropModule.Restorer
+	AirDropEngine         airdropModule.EngineRunner
+	AirDropAppleID        airdropModule.AppleIDManager
+	AirDropRuntimeManager pluginsModule.RuntimeManager
 }
 
 func New(cfg config.Config) (*App, error) {
@@ -130,6 +140,74 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		}
 		enabledModules = append(enabledModules, "clipboard")
 	}
+	pluginsStorePath := filepath.Join(filepath.Dir(cfg.Settings.StorePath), "plugins.json")
+	pluginsMod, err := pluginsModule.New(pluginsStorePath, log.With("module", "plugins"))
+	if err != nil {
+		return nil, err
+	}
+	var airdropInitialEnabled bool
+	var airdropInitialCfg airdropModule.PluginConfig
+	if rec, ok := pluginsMod.Store().Get("airdrop"); ok {
+		airdropInitialEnabled = rec.Enabled
+		airdropInitialCfg = airdropModule.ParsePluginConfig(rec.Config)
+	} else {
+		airdropInitialCfg = airdropModule.DefaultPluginConfig()
+	}
+	airdropMod := airdropModule.New(airdropModule.Options{
+		Enabled:       airdropInitialEnabled,
+		Config:        airdropInitialCfg,
+		ReceiveDir:    cfg.Files.ReceiveDir,
+		DeviceName:    cfg.Device.Name,
+		Executable:    options.Executable,
+		PeerStorePath: filepath.Join(filepath.Dir(cfg.Settings.StorePath), "airdrop_peers.json"),
+		Bus:           bus,
+		Pipe:          options.AirDropPipe,
+		Restorer:      options.AirDropRestorer,
+		Engine:        options.AirDropEngine,
+		AppleID:       options.AirDropAppleID,
+		ConfigSaver: func(patch map[string]any) error {
+			_, err := pluginsMod.Store().UpdateConfig("airdrop", patch)
+			return err
+		},
+		AutoAcceptProvider: func() bool { return settings.Store().Get().AutoAccept },
+	}, log.With("module", "airdrop"))
+	pluginsMod.Store().SetConfigValidator(func(id string, raw map[string]any) (map[string]any, error) {
+		if id == "airdrop" {
+			return airdropModule.ValidateConfigMap(raw)
+		}
+		return raw, nil
+	})
+	pluginsMod.Store().AddToggleHook(func(ctx context.Context, id string, enabled bool) error {
+		if id == "airdrop" {
+			return airdropMod.SetEnabled(ctx, enabled)
+		}
+		return nil
+	})
+	pluginsMod.Store().AddConfigListener(func(id string, raw map[string]any) {
+		if id == "airdrop" {
+			airdropMod.ApplyConfig(raw)
+		}
+	})
+	pluginsMod.SetAppVersion(version.Value)
+	runtimeMgr := options.AirDropRuntimeManager
+	if runtimeMgr == nil {
+		runtimeMgr = newAirDropRuntimeAdapter(airdropRuntimeAdapterConfig{
+			Executable: options.Executable,
+			DataDir:    filepath.Dir(cfg.Settings.StorePath),
+			AppVersion: version.Value,
+			AirDrop:    airdropMod,
+			Plugins:    pluginsMod,
+		})
+	}
+	pluginsMod.RegisterRuntimeManager(runtimeMgr)
+	if err := manager.Register(pluginsMod); err != nil {
+		return nil, err
+	}
+	enabledModules = append(enabledModules, "plugins")
+	if err := manager.Register(airdropMod); err != nil {
+		return nil, err
+	}
+	enabledModules = append(enabledModules, "airdrop")
 	exitRequests := make(chan struct{})
 	var exitOnce sync.Once
 	nativeModule, err := native.New(native.Config{
@@ -170,6 +248,8 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		server:   srv,
 		files:    files,
 		settings: settings,
+		plugins:  pluginsMod,
+		airdrop:  airdropMod,
 		resolver: addressResolver,
 		native:   nativeModule,
 		modules:  enabledModules,
@@ -322,4 +402,12 @@ func (a *App) OpenGUI(view string) error {
 		return errors.New("native integration is unavailable")
 	}
 	return a.native.OpenGUI(view)
+}
+
+func (a *App) QueueAirDropPaths(paths []string) error {
+	if a.airdrop == nil {
+		return errors.New("airdrop plugin is unavailable")
+	}
+	_, err := a.airdrop.QueuePaths(paths)
+	return err
 }

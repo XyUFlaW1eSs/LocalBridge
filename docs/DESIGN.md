@@ -41,9 +41,10 @@
   - 基于 **Preact + TypeScript + Vite**（测试采用 Vitest）构建，使用分层纯 CSS Tokens（`src/styles/tokens.css`、`glass.css`、`layout.css`、`components.css`）实现 Apple Liquid Glass 材质视觉、透明冰晶玻璃品牌图标（`.brand-emblem`）、内联 SVG 图标集、XHR 进度条上传与自定义 Liquid Glass 确认弹窗/Toast，零外部 CDN 依赖。
   - 在桌面 WebView2 宿主内自动启用统一顶栏拖拽区（约 42px 高）与右上角 Windows 顺序（最小化 / 最大化-还原 / 关闭）Liquid Glass 悬浮胶囊，与文件传输居中子导航胶囊水平对齐，并在剪贴板/设置页保持空白拖拽区而不遮挡正文；普通浏览器访问时自动隐藏窗口控制胶囊与边缘缩放热区。
   - 浏览器标签页通过 `/app/favicon.png`、`/app/favicon.ico` 与 `GET /favicon.ico` 加载同一套多尺寸品牌图标。
-  - 通过 `src/registry.ts` 中的懒加载 `ToolModule` 插件注册表与精简 `ToolViewProps`（配合 `App.tsx` 薄壳引导）按需加载三大自治业务模块：
-    - **文件传输**（`FileTransferView`，`file-transfer`）：聚合**文件分享**（`#shares`）与**接收记录**（`#receives`）两个子视图，自行管理分享/接收/SSE 状态并同步待审批数量角标；
+  - 通过 `src/registry.ts` 中的懒加载 `ToolModule` 插件注册表与精简 `ToolViewProps`（配合 `App.tsx` 薄壳引导）按需加载业务模块：
+    - **文件传输**（`FileTransferView`，`file-transfer`）：聚合**文件分享**（`#shares`）、**接收记录**（`#receives`）与 **AirDrop**（`#airdrop`，启用插件后激活，未启用/冲突/路径失配时显示单一诊断引导卡片跳转插件详情）；
     - **剪贴板**（`ClipboardView`，`clipboard`）：仅通过 `GET /api/v1/clipboard/status` 只读查询模块状态，并展示当前局域网基准地址与 iPhone 快捷指令 Push/Pull 端点，绝不请求或展示剪贴板正文；
+    - **扩展中心**（`PluginsView`，`plugins`）：聚合本地插件与远程 `plugins-manifest.json` 目录，提供搜索、分类筛选（`all` / `file-transfer` 等）、市场源与镜像抽屉、拖拽排序、声明式 `ConfigSchema` 表单自动渲染，以及嵌入式 `PluginRuntimeSection`（展示在线下载进度、本地 ZIP 导入、UAC 初始化/升级/修复/切换内置版/卸载清理）；
     - **设置**（`SettingsView`，`settings`）：分组管理桌面集成（含 `tray_memory_mode` 下拉选择器 `#setting-tray_memory_mode`）、传输与通知、局域网分享地址，并同步未保存更改角标与局域网基准 URL。
   - 支持简体中文（默认）/ 英文双语切换与浅色 / 深色 / 跟随系统（Light/Dark/System）三态主题切换。
 - **内嵌静态资源与离线可构建性（`internal/web`）**：
@@ -61,14 +62,30 @@
 - **存储韧性**：以 `0600` 权限原子替换 `data/settings.json`；若发现损坏、超大或不支持的未来版本，先将原文件备份至私有诊断文件再原子写入默认值，普通 I/O 错误直接失败。
 - **事务性原生同步**：更新或应用设置时，按顺序串行执行 Windows 注册表同步与托盘内存策略同步（`trayMemoryManager.SetMode`）等外部 applier；任一步骤失败时按逆序回滚已应用的原生改动，未提交前绝不改写持久化文件或通知监听器。
 - **Windows 桌面能力**：
-  - **开机自启与右键菜单**：仅写入当前用户 `HKCU` 注册表（无需管理员权限），右键菜单名称为 `通过 LocalBridge 分享`，命令带引号以支持空格与中文/Unicode 路径。
-  - **单实例分享交接**：使用按监听端口隔离的 Windows 命名内核对象实现单实例租约；右键多选触发新进程时，优先通过回环 `POST /api/v1/files/shares`（携带稳定幂等键）把整批文件交给运行中实例，超时或失败再自行接管启动。
+  - **开机自启与级联右键菜单**：仅写入当前用户 `HKCU` 注册表（无需管理员权限）；文件右键主菜单为 `使用 LocalBridge 发送`（`SubCommands` 级联子菜单），包含 `局域网文件传输`（`-share %*`）与 `AirDrop 隔空投送`（`-airdrop-send %*`），迁移升级时自动清理旧版扁平 `command` 键并支持空格与中文/Unicode 路径。
+  - **单实例分享与 AirDrop 交接**：使用按监听端口隔离的 Windows 命名内核对象实现单实例租约；右键 `-share` 通过回环 `POST /api/v1/files/shares` 创建分享并打开 `#shares`；右键 `-airdrop-send` 通过回环 `POST /api/v1/airdrop/queue` 暂存文件清单并打开 `#airdrop` 空间雷达双栏工作区。
   - **WebView2 无边框宿主、托盘内存回收与图标**：纯 Go `go-webview2` 窗口仅导航至本地 `/app/` 来源；通过 `WM_NCCALCSIZE`、`WM_NCHITTEST`、Windows 11 `DWMWA_WINDOW_CORNER_PREFERENCE` 与 `DwmExtendFrameIntoClientArea` 移除系统原生标题栏并保留圆角、DWM 阴影、Aero Snap 与四边/四角缩放；通过 `Bind`/`Init`/`Eval` 仅暴露窗口最小化、最大化/还原、关闭、拖拽、顶边缩放与最大化状态同步（不暴露任何文件或凭据能力）；开启 `minimize_to_tray` 时关闭按钮与系统关闭消息统一拦截隐藏至托盘并记录 `windowBounds`（位置、尺寸与最大化状态），由 `trayMemoryManager` 按 `tray_memory_mode` 决定常驻、延迟 60s 释放或立即释放 WebView2（`windowsHost.Release()` 释放渲染实例时屏蔽 `onClosed`/`OnExit`，不退出服务与托盘；延迟期间或释放后再次从托盘打开时取消定时器或重建 WebView2，并恢复原 URL 与窗口几何/最大化状态）。`cmd/localbridge/rsrc_windows_{amd64,arm64,386}.syso` 在 `CGO_ENABLED=0` 下内嵌 `RT_GROUP_ICON`（ID `1`，含 16/24/32/48/64/128/256px 帧），同时驱动 `.exe` 图标、窗口/任务栏大/小图标（`IconId: 1` + `WM_SETICON`）及系统托盘图标（`LoadImageW` 配合 `IDI_APPLICATION` 回退）。
 
 ### 1.5 设备配对、传输与同步引擎（`internal/modules/device` / `transport` / `syncstore`）
 - **设备配对与 Token 生命周期**：`POST /api/v1/devices/pair` 校验配置中的 `pairing_code`，发放 256-bit Peer Token；支持 `POST /api/v1/devices/{id}/token/rotate` 在 `token_overlap_ttl` 内平滑轮换，过期或被 `DELETE` 的对端立即失效。
 - **注册表 v4 与 DPAPI**：Windows `auto`/`required` 模式下，`data/devices.json`（v4）仅保存 DPAPI 加密后的 `token_ciphertext` 与 `previous_token_ciphertext`。
 - **同步任务（`syncstore`）**：为剪贴板出站投递记录 `Envelope` 与状态机（`pending -> delivering -> delivered / failed / canceled / expired`），受 `max_jobs`（默认 `1000`）与 `job_retention`（默认 `168h`）约束，通过 `/api/v1/sync/jobs` 提供只读查询。
+
+### 1.6 插件管理中心与 AirDrop 隔空投送模块（`internal/modules/plugins` & `internal/modules/airdrop`）
+- **插件注册、声明式配置与市场持久化（`data/plugins.json`）**：
+  - `Store` 以 `0600` 权限原子替换持久化插件开关、排序索引（`order`）、使用计数（`usage_count`）、时间字段、配置（`config`）及市场设置 `MarketSettings`（`manifest_url`、`mirror_base`、`custom_sources`，默认指向 GitHub Releases `plugins-manifest.json`），支持损坏备份恢复与启停事务钩子回滚。
+  - `PluginRecord` 声明 `runtime_kind`（`builtin` / `sidecar_service` / `sidecar_binary` / `external_app`）、`has_runtime`、`tags`、`license`、`runtime_spec`（`RuntimePackageSpec`）与声明式 `config_schema`（`[]PluginConfigField` 支持 `string`/`boolean`/`select`/`number` 与 `PluginConfigOption`，前端 `PluginsView` 可据其自动生成配置表单）。
+  - **目录合并与兼容性检查**：`buildCatalog` 带 5 分钟 TTL 缓存拉取 `plugins-manifest.json`（`RuntimeManifest`：`schema_version: 1`、上限 `2 MiB`），与本地内置插件合并为 `CatalogEntry` 列表；`IsVersionCompatible` 按 semver 校验 `min_app_version`（`dev` 或空版本视为兼容），并由 `isNewerSemver` 计算 `update_available`。
+- **可扩展运行时与下载/解压安全守卫（`plugins/runtime.go`）**：
+  - 统一契约 `RuntimeManager` 定义 `PluginID`、`Status`、`StartDownload`、`ImportZip`、`Provision`、`Repair`、`Uninstall`；返回的 `RuntimeStatus` 经 `SanitizeDiagnosticText` 与 `sanitizeRuntimeStatus` 剥离宿主机盘符、UNC 路径、Unix 用户目录与 URL 内嵌凭据，绝不向前端/接口泄露本机绝对路径。
+  - 通用二进制侧车（`RuntimeKindSidecarBinary`）可直接实例化 `GenericSidecarRuntimeManager`，在目标目录写入 `.localbridge-runtime.json` 跟踪版本/来源/SHA-256。
+  - **远程与归档防护**：`validateRemoteURL` 与 `BuildMirroredURL` 强制要求原始地址与 `mirror_base` 均为 `https://`（仅测试模式允许 loopback HTTP），禁止内嵌凭据与 `mirror_base` 中的查询参数/片段，且重定向（最多 5 跳）每跳均校验 HTTPS；`DownloadAndVerifyFile` 流式落盘临时文件、限制最大字节（默认 `512 MiB`）并实时计算 SHA-256，校验通过后才原子提交；`ExtractZipSafely`（`ZipExtractOptions`：默认最多 `4096` 个条目、单文件 `512 MiB`、解压总计 `1 GiB`）先解至临时 staging 目录，拒绝 Zip-Slip 路径穿越、绝对路径/盘符路径、空字节、符号链接（`os.ModeSymlink` 与 Unix `S_IFLNK` `0120000`）及特殊文件。
+- **AirDrop 运行时就地部署、共存与安全模型（`airdrop/runtime_manager.go`、`service_windows.go` & `app/airdrop_runtime_adapter.go`）**：
+  - **状态机与诊断字段**：`RuntimeManager.Status` 按严格优先级裁决状态为 `incompatible` → `conflict` → `error` → `path_mismatch` → `ready` → `bundled_uninitialized` → `not_installed`；`airdrop.StatusSnapshot` 新增 `standalone_conflict`、`service_path_mismatch`、`runtime_managed`、`runtime_state`，与 `/api/v1/plugins/airdrop/runtime` 保持一致。
+  - **路径验证与就地部署**：运行时默认部署于 `<exeDir>/plugins/airdrop`（并在需要升级运行中服务时先解压暂存到 `<DataDir>/staging/airdrop/ready`）。`ValidateInplaceInstallDir`（Go）与 `Test-SafeInstallPath`（PowerShell）均拒绝空路径、空字节、相对跳转 `..`、UNC 路径、磁盘根目录、符号链接及 NTFS 重解析点，并对 OneDrive 与可移动磁盘输出非致命警告。
+  - **UAC 提权与 ACL 加固**：`runElevatedPowerShellScript` 通过 `ShellExecuteExW`（`"runas"`、`SW_HIDE`、`SEE_MASK_NOCLOSEPROCESS`）在无控制台 `-H=windowsgui` 环境下静默拉起管理员权限脚本，并读取 `%ProgramData%\LocalBridge\airdrop-install-error.txt` / `airdrop-uninstall-error.txt` 脱敏错误摘要（Windows PowerShell 5.1 启动时自动重置 `PSModulePath` 以确保 `Microsoft.PowerShell.Security` 与 `Cert:` 正常加载）。`install-airdrop.ps1` 执行四步：停服与进程清理 → 若有 `-StageDir` 则同步并借助 `MoveFileEx(..., MOVEFILE_DELAY_UNTIL_REBOOT)` 移开锁定 `.exe`，使用 `icacls` 加固目录 ACL（`SYSTEM` 与 `Administrators` `(OI)(CI)F`，`Users` 与 AppContainer `(OI)(CI)RX`）→ 签发本机自签名证书导入 `LocalMachine\Root` 与 `TrustedPublisher` 并签名 `winawdl_regproxy.*`（及可选 `nekodrop_winusb.cat`）入驱动库、按需配置 TAP 与入站作用域限 `fe80::/64` 的 `LocalBridge AirDrop` 防火墙规则 → 注册/更新 `NekoDropService` 并写入 `.localbridge-managed.json`（含 `appleid_variant`: `localbridge-patched` 或 `upstream`）。`uninstall-airdrop.ps1` 在执行 `restore.ps1` 还卡、删服务、清驱动与证书、删防火墙规则与 `.localbridge-managed.json` 后调用 `icacls /reset /T /C /Q` 恢复权限，并在 `-DeleteFiles` 时经 `Test-AirDropRuntimeDir` 与 `Remove-SafeRuntimeTree`（逐层拒绝重解析点）安全删除目录。
+  - **外部 NekoDrop 共存与冲突保护**：若 `NekoDropService` 已注册且二进制位于插件托管目录之外，状态记为 `source: "external_nekodrop"` 并直接复用；未传 `force_takeover=true` / `-ForceTakeover` 时拒绝覆写接管（`409 ErrTakeoverRequired`），未传 `force=true` / `-Force` 时拒绝卸载（`409 ErrProtectedExternalService`）。若探测到独立版 `nekodrop.exe` 进程正在运行，立即置 `conflict`（`409 ErrRuntimeConflict`）并禁用部署/修复/卸载按钮以防冲突。
+- **AirDrop Sidecar 传输、始终监听、Apple 证书身份与并发 Wi-Fi 控制**：Windows 上通过 `golang.org/x/sys/windows` 连接 `\\.\pipe\nekodrop` JSON-lines 控制管道查询状态/硬件网卡列表/Wi-Fi 列表（`status` / `cards`）、切换按需或并发模式（`ondemand` / `concurrent`）并触发 `wake`；启用 AirDrop 插件默认自动进入**持续监听模式**（不再设置 10 分钟定时过期，支持在工作区顶部手动「暂停/开启监听」，按需模式暂停即还卡、并发模式暂停仅停止监听而保持 Wi-Fi）；支持通过 `appleid` 身份管理器自动复用 `%LOCALAPPDATA%\nekodrop\appleid\identity` 已有证书、调用 `appleid.exe --json` 进行 Apple ID 登录（含双重验证与 `--refresh` / `--contacts` 续期，密码与验证码仅内存透传不落盘不打日志）、从 Mac 校验并原子导入 `certificate.pem`/`key.pem`/`validation_record.cms` 及 `.vcf` 通讯录哈希，在激活且选择 `contacts` / `everyone` 模式时向 `engine.py` 注入 `NEKODROP_IDENTITY` 与 `NEKODROP_RECEIVE`；内置 5 类设备识别（`iphone`/`ipad`/`mac`/`android`/`other`）与空间雷达 3D 磨砂玻璃图标；并发模式下支持通过 `wifi-scan` / `wifi-connect` / `wifi-disconnect` / `wifi-forget` / `wifi-auto` 管理 Wi-Fi（密码仅通过本地命名管道透传给 `NekoDropService`，绝不落盘或打印日志）；前端上传支持基于 `MultipartReader` 与 `64 KiB` `sync.Pool` 的流式暂存，接收请求严格执行文件名单段清洗（拒绝 `..`、分隔符、控制字符及 Windows 保留设备名）与 `receive_dir` 防穿越校验；关闭插件、点击重置或服务停止时执行三层网卡驱动归还（管道 `stop` + `client-quit`、`NekoDropService.exe --give-back`、`restore.ps1`）。
 
 ---
 
@@ -119,18 +136,49 @@
 | 公开上传页面 | `GET /receive/{token}`、`GET /receive/{token}/metadata` | 移动端多文件选择上传页面与元信息 |
 | 断点上传协议 | `POST /receive/{token}/uploads`、`GET/PUT /receive/{token}/uploads/{uploadID}` | 创建上传任务、查询已落盘 `received_bytes`/状态、按 `Content-Range` 分片上传 |
 
-> **本机回环与文件管理权限边界**：
-> - 即使 `security.auth_enabled` 为 `false`，`/api/v1/files/*` 与 `/api/v1/settings*` 仍只允许本机回环请求，拒绝未认证的局域网直接管理调用（返回 `403`）；启用认证后非回环访问需携带管理 Bearer Token 或已配对 Peer Token（部分仅管理方接口拒绝 Peer Token）。
-> - 当 `security.auth_enabled` 为 `true` 时，服务认证层（`isLocalManagementPath`）仅对本机回环请求放行 `/`、`/favicon.ico`、`/app`、`/app/*`、`/api/v1/files/*`、`/api/v1/settings*` 与只读 `GET /api/v1/clipboard/status`；`GET /api/v1/clipboard/latest` 与 `POST /api/v1/clipboard`（以及任意非回环对 `/api/v1/clipboard/status` 的访问）仍严格要求有效 Bearer/Peer Token（缺失或无效返回 `401`）。
+- **本机回环与文件/扩展管理权限边界**：
+  - 即使 `security.auth_enabled` 为 `false`，`/api/v1/files/*`、`/api/v1/settings*`、`/api/v1/plugins*` 与 `/api/v1/airdrop/*` 仍只允许本机回环请求，拒绝未认证的局域网直接管理调用（返回 `403`）；启用认证后非回环访问需携带有效 Bearer/Peer Token。
+- `-share <file> [file...]`：Explorer 右键局域网文件分享入口，校验普通非符号链接文件后优先交由已运行实例创建分享。
+- `-airdrop-send <file> [file...]`：Explorer 右键 AirDrop 隔空投送入口（与 `-share` 互斥），校验普通非符号链接文件后优先交由已运行实例暂存并打开 `#airdrop`。
 
-### 2.4 CLI 参数契约
+### 2.5 插件管理与 AirDrop 接口
 
-- `-config <path>`：指定 YAML 配置文件（未显式传参时依次探测 `<exe同目录>/config.yaml` → `./config.yaml` → `configs/config.yaml`，均不存在时回退内建默认值）。
-- `-version`：打印版本号并退出。
-- `-check-config`：严格校验配置并输出脱敏后的生效配置 JSON 后退出，不启动服务或 GUI。
-- `-credential-action set|delete|status -credential-name <name>`：通过隐藏终端输入或 stdin 写入/管理 DPAPI 保护的秘密（绝不通过命令行参数传密钥），操作完成后退出。
-- `-support-bundle <dest.zip>`：生成不覆盖已有文件的只读排障支持包（仅含脱敏配置、运行时与状态元数据）并退出。
-- `-share <file> [file...]`：Explorer 右键多文件分享入口，校验普通非符号链接文件后优先交由已运行实例创建分享。
+| 方法与路径 | 说明 | 认证边界 |
+| --- | --- | --- |
+| `GET /api/v1/plugins?sort=...` | 列出插件，支持 `custom` / `usage` / `added_at` / `updated_at` 排序 | 本机回环或已认证 |
+| `PUT /api/v1/plugins/order` | 保存拖拽自定义排序（`{"order":[...]}`） | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/toggle` | 启停插件（关闭 AirDrop 立即触发驱动归还） | 本机回环或已认证 |
+| `PUT /api/v1/plugins/{id}/config` | 校验并持久化插件配置并即时应用 | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/config/reset` | 恢复插件默认配置 | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/usage` | 递增插件使用次数 | 本机回环或已认证 |
+| `GET /api/v1/plugins/market/settings` | 读取插件市场配置（`manifest_url`、`mirror_base`、`custom_sources`） | 本机回环或已认证 |
+| `PUT /api/v1/plugins/market/settings` | 校验 HTTPS 协议并原子更新插件市场配置，同时清空目录缓存 | 本机回环或已认证 |
+| `GET /api/v1/plugins/catalog` | 获取合并后的插件目录（`CatalogResponse`，带 5 分钟缓存；支持 `?refresh=1\|true` 强制刷新） | 本机回环或已认证 |
+| `POST /api/v1/plugins/catalog/refresh` | 强制从远端 `manifest_url` 刷新插件目录并返回合并快照 | 本机回环或已认证 |
+| `GET /api/v1/plugins/{id}/runtime` | 查询指定插件脱敏后的 `RuntimeStatus`（含进度、服务状态、冲突与权限按钮标记） | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/runtime/download` | 异步下载并流式校验 SHA-256 与安全解压运行时包（支持覆盖 `manifest_url` / `mirror_base` / `download_url` / `expected_sha256`，返回 `202`） | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/runtime/import` | 通过 `multipart/form-data`（字段 `file` 上限 `512 MiB`、可选 `expected_sha256`）导入本地运行时 ZIP | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/runtime/provision` | 提权初始化或应用已暂存升级（`{"force_takeover": bool}`；存在外部服务且未确认时返回 `409`） | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/runtime/repair` | 提权修复服务二进制路径失配、自签名驱动证书与防火墙规则 | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/runtime/start-service` | 启动已安装但停止的系统服务（`sidecar_service` 插件；标准用户权限不足时自动触发 UAC 提权启动并重连管道） | 本机回环或已认证 |
+| `POST /api/v1/plugins/{id}/runtime/uninstall` | 还卡并提权卸载服务/驱动/证书/防火墙规则并重置 ACL（`{"delete_files": bool, "force": bool}`；外部服务未传 `force` 返回 `409`） | 本机回环或已认证 |
+| `GET /api/v1/airdrop/status` / `cards` | 查询驱动状态、网卡候选、持续监听状态、并发 Wi-Fi 状态/列表（`wifi_ssid`/`wifi_networks`/`wifi_known_networks`）、运行时诊断字段（`standalone_conflict`/`service_path_mismatch`/`runtime_managed`/`runtime_state`）、设备与传输队列 | 本机回环或已认证 |
+| `GET /api/v1/airdrop/events` | SSE 实时推送 AirDrop 状态与接收审批变更 | 本机回环或已认证 |
+| `POST /api/v1/airdrop/discoverable` | 切换 `everyone`（`duration_seconds <= 0` 为持续监听）或 `off`（暂停监听；按需模式同步还卡） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/mode` | 立即切换无线模式（`ondemand` / `concurrent`）并持久化到插件配置 | 本机回环或已认证 |
+| `POST /api/v1/airdrop/identity/mode` | 切换 `apple_id_enabled` 与 `receive_mode`（`everyone` / `contacts`），未配置证书开启时返回 `409` | 本机回环或已认证 |
+| `POST /api/v1/airdrop/identity/signin` / `code` / `cancel` | 通过 `appleid.exe --json` 登录 Apple ID（支持 `region`: `cn`/`global`、`country_code`、`client_profile` 兼容标识）、提交双重验证码或取消登录（凭据仅内存透传） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/identity/refresh` / `signout` | 刷新 Apple ID 证书与通讯录，或删除本机证书身份（保留 `%LOCALAPPDATA%\WirDrop\icloud` 缓存） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/identity/import-mac` / `import-contacts` | 校验并原子导入 Mac 导出的 `certificate.pem`/`key.pem`/`validation_record.cms` 与 `.vcf` 通讯录哈希 | 本机回环或已认证 |
+| `POST /api/v1/airdrop/wifi/scan` | 并发模式下触发附近 Wi-Fi 扫描（`wifi-scan`） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/wifi/connect` | 并发模式下连接指定 Wi-Fi（`ssid`/`password`/`auto`/`hidden`，密码仅透传管道不落盘、不打日志） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/wifi/disconnect` | 并发模式下断开当前 Wi-Fi 连接 | 本机回环或已认证 |
+| `POST /api/v1/airdrop/wifi/forget` | 并发模式下忘记已保存的 Wi-Fi 网络 | 本机回环或已认证 |
+| `POST /api/v1/airdrop/wifi/auto` | 并发模式下切换指定 Wi-Fi 的自动连接开关 | 本机回环或已认证 |
+| `POST /api/v1/airdrop/send` | JSON（`peer_id` + `paths`/`file_ids`）或流式 `multipart/form-data` 投送文件 | 本机回环或已认证 |
+| `POST/DELETE /api/v1/airdrop/queue` | 从 CLI/Explorer 暂存或清空待发送文件清单（响应不暴露宿主机绝对路径） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/receive/{id}/decision` | 审批或拒绝待接收 AirDrop 文件（`accept` / `decline`） | 本机回环或已认证 |
+| `POST /api/v1/airdrop/reset` | 立即停止 AirDrop 并强制执行三层网卡 OEM 驱动还原 | 本机回环或已认证 |
 
 ---
 
@@ -171,12 +219,24 @@ powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
 # 5. 前台运行并观察日志（仓库模式按 config.yaml -> config.dev.yaml -> config.example.yaml 查找配置）
 powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1
 
-# 6. 构建干净发行包（自动以 -HideConsole 无终端模式构建，打包 configs/config.release.yaml 为 config.yaml，含白名单校验、ZIP 压缩与 .sha256 校验文件）
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.2.0
+# 6. 构建正式发布包（从环境变量 LOCALBRIDGE_VERSION / VERSION 读取版本，默认一次构建 Lite 版 + 独立插件包 + Full 完整版 + plugins-manifest.json；也可传 -Version / -LiteOnly 覆盖）
+$env:LOCALBRIDGE_VERSION = "v0.4.0"
+$env:LOCALBRIDGE_AIRDROP_RUNTIME_SOURCE = "D:\Tools\nekodrop" # 若 dist/ 已有插件 ZIP 也可省略自动复用
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1
 
-# 7. 可选：从 assets/icons/localbridge-512.png 重新生成多尺寸 ICO、Web Favicon 与多架构 .syso 图标资源
+# 7. 仅构建 Lite 轻量版（纯 MIT，不含插件运行时）
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.4.0 -LiteOnly
+
+# 8. 可选：独立裁剪并打包 AirDrop 运行时插件 ZIP（支持 -SourceDir / -UpstreamZip / -UpstreamSetupExe，可选 -AppleIDOverrideDir；内含 NekoDropService --selftest 与脚本 -SelfTest 验证）
+powershell -ExecutionPolicy Bypass -File .\scripts\bundle-airdrop-runtime.ps1 -RuntimeVersion v0.4.0 -UpstreamZip .\nekodrop.zip
+
+# 9. 可选：从 assets/icons/localbridge-512.png 重新生成多尺寸 ICO、Web Favicon 与多架构 .syso 图标资源
 go run .\scripts\gen_icons.go
 ```
+
+> **双轨发行流水线说明（`scripts/bundle-airdrop-runtime.ps1` & `scripts/release.ps1`）**：
+> - `bundle-airdrop-runtime.ps1` 自动剥离上游 NekoDrop 仅桌面端资源（`nekodrop.exe` / WPF DLL / `.msix` / `quickshare` / `huaweishare` / 本地化卫星 DLL / 遗留证书），注入 `scripts/airdrop/` 下的提权与恢复脚本，生成 `manifest.json`（含 `appleid_variant`: `localbridge-patched` 或 `upstream`）与 `THIRD_PARTY_NOTICES.md`，在 Windows 宿主机运行 `NekoDropService.exe --selftest` 并对 `install-airdrop.ps1`、`uninstall-airdrop.ps1`、`restore.ps1` 执行 `-SelfTest` 后打包为 `dist/localbridge-plugin-airdrop-<RuntimeVersion>-win-x64.zip`（附 `.sha256`）。
+> - `release.ps1` 支持从环境变量读取 `LOCALBRIDGE_VERSION`（或 `VERSION`）、`LOCALBRIDGE_AIRDROP_RUNTIME_SOURCE`（或 `AIRDROP_RUNTIME_SOURCE`）、`LOCALBRIDGE_AIRDROP_PLUGIN_ZIP`（或 `AIRDROP_PLUGIN_ZIP`）、`LOCALBRIDGE_AIRDROP_RUNTIME_VERSION`、`LOCALBRIDGE_APPLEID_OVERRIDE_DIR`、`LOCALBRIDGE_RELEASE_BASE_URL`（命令行参数优先）。默认同时构建三类正式产物：**Lite 版**（`localbridge-<Version>.zip` + `.sha256`，仅含主程序与文档）、**独立插件包**（`localbridge-plugin-airdrop-<RuntimeVersion>-win-x64.zip` + `.sha256` + `dist/plugins-manifest.json`）以及 **Full 完整版**（`localbridge-<Version>-full.zip` + `.sha256`，完整包含 `localbridge.exe` 等 Lite 全部文件与当前支持的全部插件运行时 `plugins/airdrop/` 及 `THIRD_PARTY_NOTICES.md`，解压运行即可使用全部功能）；传入 `-LiteOnly` 可仅构建 Lite 版。
 
 > **跨平台构建脚本（`scripts/build.sh`）**：在 POSIX 环境中，当存在 `web/package.json` 且系统可用 `npm` 时自动安装依赖（缺失 `web/node_modules` 时优先 `npm ci`）并执行 `npm run build` 更新 `internal/web/static/`，随后依次执行 `go test ./...`、`go vet ./...` 与 `go build` 输出至 `dist/localbridge`；Windows 下的 `scripts/build.ps1` 存在 `web/package.json` 时要求 `npm` 可用以确保发行产物与前端源码严格一致。
 

@@ -9,11 +9,18 @@ import (
 )
 
 const (
-	autoStartKey    = `Software\Microsoft\Windows\CurrentVersion\Run`
-	explorerKey     = `Software\Classes\*\shell\LocalBridgeShare\command`
-	explorerMenuKey = `Software\Classes\*\shell\LocalBridgeShare`
-	registryValue   = "LocalBridge"
-	explorerLabel   = "通过 LocalBridge 分享"
+	autoStartKey              = `Software\Microsoft\Windows\CurrentVersion\Run`
+	explorerKey               = `Software\Classes\*\shell\LocalBridgeShare\command`
+	explorerMenuKey           = `Software\Classes\*\shell\LocalBridgeShare`
+	explorerShellKey          = `Software\Classes\*\shell\LocalBridgeShare\shell`
+	explorerShareKey          = `Software\Classes\*\shell\LocalBridgeShare\shell\01_FileTransfer`
+	explorerShareCommandKey   = `Software\Classes\*\shell\LocalBridgeShare\shell\01_FileTransfer\command`
+	explorerAirDropKey        = `Software\Classes\*\shell\LocalBridgeShare\shell\02_AirDrop`
+	explorerAirDropCommandKey = `Software\Classes\*\shell\LocalBridgeShare\shell\02_AirDrop\command`
+	registryValue             = "LocalBridge"
+	explorerLabel             = "使用 LocalBridge 发送"
+	explorerShareLabel        = "局域网文件传输"
+	explorerAirDropLabel      = "AirDrop 隔空投送"
 )
 
 type Registry interface {
@@ -40,29 +47,71 @@ func SyncRegistry(reg Registry, executable, configPath string, value settings.Se
 	} else if err := reg.DeleteValue(autoStartKey, registryValue); err != nil && !errors.Is(err, ErrRegistryNotFound) {
 		return fmt.Errorf("disable auto-start: %w", err)
 	}
-	explorerCommand, err := windowsCommand(executable, configPath, "-share %*")
+	shareCommand, err := windowsCommand(executable, configPath, "-share %*")
+	if err != nil {
+		return err
+	}
+	airDropCommand, err := windowsCommand(executable, configPath, "-airdrop-send %*")
 	if err != nil {
 		return err
 	}
 	if value.ExplorerContextMenu {
-		if err := reg.SetString(explorerMenuKey, "", explorerLabel); err != nil {
+		// Remove legacy flat menu default value and direct command subkey so Windows displays cascading SubCommands.
+		if err := reg.DeleteValue(explorerMenuKey, ""); err != nil && !errors.Is(err, ErrRegistryNotFound) {
+			return fmt.Errorf("clean legacy Explorer context-menu label: %w", err)
+		}
+		if err := reg.DeleteKey(explorerKey); err != nil && !errors.Is(err, ErrRegistryNotFound) {
+			return fmt.Errorf("clean legacy Explorer context-menu command: %w", err)
+		}
+		if err := reg.SetString(explorerMenuKey, "MUIVerb", explorerLabel); err != nil {
 			return fmt.Errorf("set Explorer context-menu label: %w", err)
 		}
 		if err := reg.SetString(explorerMenuKey, "Icon", executable); err != nil {
 			return fmt.Errorf("set Explorer context-menu icon: %w", err)
 		}
+		if err := reg.SetString(explorerMenuKey, "SubCommands", ""); err != nil {
+			return fmt.Errorf("enable Explorer cascading submenu: %w", err)
+		}
 		if err := reg.SetString(explorerMenuKey, "MultiSelectModel", "Player"); err != nil {
 			return fmt.Errorf("set Explorer multi-select mode: %w", err)
 		}
-		if err := reg.SetString(explorerKey, "", explorerCommand); err != nil {
-			return fmt.Errorf("enable Explorer context menu: %w", err)
+		subEntries := []struct {
+			menuKey    string
+			commandKey string
+			label      string
+			command    string
+		}{
+			{explorerShareKey, explorerShareCommandKey, explorerShareLabel, shareCommand},
+			{explorerAirDropKey, explorerAirDropCommandKey, explorerAirDropLabel, airDropCommand},
+		}
+		for _, entry := range subEntries {
+			if err := reg.SetString(entry.menuKey, "MUIVerb", entry.label); err != nil {
+				return fmt.Errorf("set Explorer submenu label: %w", err)
+			}
+			if err := reg.SetString(entry.menuKey, "Icon", executable); err != nil {
+				return fmt.Errorf("set Explorer submenu icon: %w", err)
+			}
+			if err := reg.SetString(entry.menuKey, "MultiSelectModel", "Player"); err != nil {
+				return fmt.Errorf("set Explorer submenu multi-select mode: %w", err)
+			}
+			if err := reg.SetString(entry.commandKey, "", entry.command); err != nil {
+				return fmt.Errorf("set Explorer submenu command: %w", err)
+			}
 		}
 	} else {
-		if err := reg.DeleteKey(explorerKey); err != nil && !errors.Is(err, ErrRegistryNotFound) {
-			return fmt.Errorf("disable Explorer context-menu command: %w", err)
-		}
-		if err := reg.DeleteKey(explorerMenuKey); err != nil && !errors.Is(err, ErrRegistryNotFound) {
-			return fmt.Errorf("disable Explorer context menu: %w", err)
+		// Delete keys leaf-to-root because Windows RegDeleteKey requires empty keys.
+		for _, key := range []string{
+			explorerShareCommandKey,
+			explorerShareKey,
+			explorerAirDropCommandKey,
+			explorerAirDropKey,
+			explorerShellKey,
+			explorerKey,
+			explorerMenuKey,
+		} {
+			if err := reg.DeleteKey(key); err != nil && !errors.Is(err, ErrRegistryNotFound) {
+				return fmt.Errorf("disable Explorer context menu (%s): %w", key, err)
+			}
 		}
 	}
 	return nil

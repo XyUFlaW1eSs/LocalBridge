@@ -78,6 +78,10 @@ func (r *fakeRegistry) DeleteKey(key string) error {
 
 func TestSyncRegistryEnablesAndDisablesNativeIntegrations(t *testing.T) {
 	reg := newFakeRegistry()
+	// Seed legacy flat Explorer command to verify clean migration to cascading submenu.
+	_ = reg.SetString(explorerMenuKey, "", "legacy label")
+	_ = reg.SetString(explorerKey, "", "legacy.exe -share %*")
+
 	value := settings.Defaults()
 	value.AutoStart = true
 	value.ExplorerContextMenu = true
@@ -88,12 +92,22 @@ func TestSyncRegistryEnablesAndDisablesNativeIntegrations(t *testing.T) {
 	if !strings.Contains(auto, `"C:\Program Files\LocalBridge\localbridge.exe"`) || !strings.Contains(auto, `-config "C:\Users\me\Local Bridge\config.yaml"`) {
 		t.Fatalf("unsafe or incomplete auto-start command: %q", auto)
 	}
-	command := reg.values[explorerKey][""]
-	if !strings.Contains(command, "-share %*") {
-		t.Fatalf("Explorer command does not preserve multi-selection: %q", command)
+	if _, legacyCmdExists := reg.values[explorerKey]; legacyCmdExists {
+		t.Fatal("legacy direct Explorer command key was not cleaned up")
 	}
-	if reg.values[explorerMenuKey][""] != explorerLabel || reg.values[explorerMenuKey]["MultiSelectModel"] != "Player" {
-		t.Fatalf("Explorer menu metadata is incomplete: %#v", reg.values[explorerMenuKey])
+	if _, legacyDefaultExists := reg.values[explorerMenuKey][""]; legacyDefaultExists {
+		t.Fatal("legacy Explorer default label value was not cleaned up")
+	}
+	if reg.values[explorerMenuKey]["MUIVerb"] != explorerLabel || reg.values[explorerMenuKey]["SubCommands"] != "" || reg.values[explorerMenuKey]["MultiSelectModel"] != "Player" {
+		t.Fatalf("Explorer cascading parent menu metadata is incomplete: %#v", reg.values[explorerMenuKey])
+	}
+	shareCmd := reg.values[explorerShareCommandKey][""]
+	if !strings.Contains(shareCmd, "-share %*") {
+		t.Fatalf("Explorer share command does not preserve multi-selection: %q", shareCmd)
+	}
+	airDropCmd := reg.values[explorerAirDropCommandKey][""]
+	if !strings.Contains(airDropCmd, "-airdrop-send %*") {
+		t.Fatalf("Explorer AirDrop command does not preserve multi-selection: %q", airDropCmd)
 	}
 
 	value.AutoStart = false
@@ -104,11 +118,18 @@ func TestSyncRegistryEnablesAndDisablesNativeIntegrations(t *testing.T) {
 	if _, ok := reg.values[autoStartKey][registryValue]; ok {
 		t.Fatal("auto-start value survived disable")
 	}
-	if _, ok := reg.values[explorerKey]; ok {
-		t.Fatal("Explorer command key survived disable")
-	}
-	if _, ok := reg.values[explorerMenuKey]; ok {
-		t.Fatal("Explorer menu key survived disable")
+	for _, k := range []string{
+		explorerShareCommandKey,
+		explorerShareKey,
+		explorerAirDropCommandKey,
+		explorerAirDropKey,
+		explorerShellKey,
+		explorerKey,
+		explorerMenuKey,
+	} {
+		if _, ok := reg.values[k]; ok {
+			t.Fatalf("Explorer menu key %q survived disable", k)
+		}
 	}
 }
 
@@ -494,8 +515,11 @@ func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
 	if _, ok := reg.values[autoStartKey][registryValue]; !ok {
 		t.Fatal("runtime apply did not write auto-start registry value")
 	}
-	if _, ok := reg.values[explorerKey][""]; !ok {
-		t.Fatal("runtime apply did not write Explorer registry command")
+	if _, ok := reg.values[explorerShareCommandKey][""]; !ok {
+		t.Fatal("runtime apply did not write Explorer share registry command")
+	}
+	if _, ok := reg.values[explorerAirDropCommandKey][""]; !ok {
+		t.Fatal("runtime apply did not write Explorer AirDrop registry command")
 	}
 
 	if err := module.Stop(context.Background()); err != nil {
@@ -507,8 +531,11 @@ func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
 	if _, ok := reg.values[autoStartKey][registryValue]; ok {
 		t.Fatal("shutdown did not revert unsaved auto-start registry value")
 	}
-	if _, ok := reg.values[explorerKey]; ok {
-		t.Fatal("shutdown did not revert unsaved Explorer registry command")
+	if _, ok := reg.values[explorerShareCommandKey]; ok {
+		t.Fatal("shutdown did not revert unsaved Explorer share registry command")
+	}
+	if _, ok := reg.values[explorerAirDropCommandKey]; ok {
+		t.Fatal("shutdown did not revert unsaved Explorer AirDrop registry command")
 	}
 	if _, ok := reg.values[explorerMenuKey]; ok {
 		t.Fatal("shutdown did not revert unsaved Explorer menu registry key")

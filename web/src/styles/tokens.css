@@ -66,6 +66,12 @@
   --switch-track: #d2d2d7;
   --switch-thumb: #ffffff;
 
+  /* Apple Liquid Glass Scrollbar */
+  --scrollbar-thumb: rgba(0, 0, 0, 0.18);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.34);
+  --scrollbar-thumb-active: rgba(0, 0, 0, 0.46);
+  --scrollbar-track: transparent;
+
   /* Radii (DESIGN.md scale) */
   --radius-xs: 5px;
   --radius-sm: 8px;
@@ -136,6 +142,11 @@
 
   --switch-track: #48484a;
   --switch-thumb: #ffffff;
+
+  --scrollbar-thumb: rgba(255, 255, 255, 0.22);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.38);
+  --scrollbar-thumb-active: rgba(255, 255, 255, 0.50);
+  --scrollbar-track: transparent;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -195,6 +206,11 @@
 
     --switch-track: #48484a;
     --switch-thumb: #ffffff;
+
+    --scrollbar-thumb: rgba(255, 255, 255, 0.22);
+    --scrollbar-thumb-hover: rgba(255, 255, 255, 0.38);
+    --scrollbar-thumb-active: rgba(255, 255, 255, 0.50);
+    --scrollbar-track: transparent;
   }
 }
 

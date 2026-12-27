@@ -18,6 +18,44 @@ import {
   TRAY_MEMORY_MODE_OPTIONS,
 } from '../views/SettingsView';
 import {
+  buildAirDropPluginConfigPayload,
+  buildGenericConfigDraft,
+  buildGenericConfigPayload,
+  categoryLabel,
+  collectMarketplaceCategories,
+  filterMarketplaceEntries,
+  isValidHttpsUrl,
+  mergeMarketplaceEntries,
+  normalizeMarketSettings,
+  reorderPluginIds,
+  resolveCatalogReleaseUrl,
+} from '../views/PluginsView';
+import {
+  isRuntimeActionActive,
+  isSafeHttpUrl,
+  normalizeRuntimeStatus,
+  runtimeSourceLabelKey,
+  runtimeStateBadgeInfo,
+  runtimeVariantBadgeInfo,
+} from '../components/PluginRuntimeSection';
+import { computePeerRadarPosition } from '../views/AirDropView';
+import { normalizeAirDropDeviceType } from '../components/DeviceAvatar';
+import {
+  formatIdentityCapsuleLabel,
+  isAppleIdentityReady,
+} from '../components/AirDropIdentityPopover';
+import {
+  consumePendingPluginModal,
+  requestOpenPluginModal,
+} from '../utils/pluginModal';
+import {
+  formatWiFiError,
+  isWiFiNetworkSecured,
+  sortWiFiNetworks,
+  wifiBandLabel,
+  wifiSignalBars,
+} from '../components/AirDropWiFiPopover';
+import {
   formatBytes,
   groupReceiveSessions,
   sharePrimaryTitle,
@@ -166,6 +204,7 @@ describe('tool module registry and hash routing', () => {
     expect(TOOL_REGISTRY.map((mod) => mod.id)).toEqual([
       'file-transfer',
       'clipboard',
+      'plugins',
       'settings',
     ]);
   });
@@ -173,7 +212,9 @@ describe('tool module registry and hash routing', () => {
   it('normalizes legacy and new hash routes cleanly', () => {
     expect(normalizeRouteHash('#shares')).toBe('shares');
     expect(normalizeRouteHash('#receives')).toBe('receives');
+    expect(normalizeRouteHash('#airdrop')).toBe('airdrop');
     expect(normalizeRouteHash('#clipboard')).toBe('clipboard');
+    expect(normalizeRouteHash('#plugins')).toBe('plugins');
     expect(normalizeRouteHash('#settings')).toBe('settings');
     expect(normalizeRouteHash('#/receives')).toBe('receives');
     expect(normalizeRouteHash('#unknown')).toBe('shares');
@@ -183,29 +224,39 @@ describe('tool module registry and hash routing', () => {
   it('resolves routes to their owning tool module', () => {
     expect(resolveToolForHash('shares').id).toBe('file-transfer');
     expect(resolveToolForHash('receives').id).toBe('file-transfer');
+    expect(resolveToolForHash('airdrop').id).toBe('file-transfer');
     expect(resolveToolForHash('clipboard').id).toBe('clipboard');
+    expect(resolveToolForHash('plugins').id).toBe('plugins');
     expect(resolveToolForHash('settings').id).toBe('settings');
   });
 
-  it('computes navigation and sub-view badges from shell ToolBadgeContext', () => {
+  it('computes navigation and sub-view badges and AirDrop disabled state from ToolBadgeContext', () => {
     const fileTool = resolveToolForHash('shares');
     const clipboardTool = resolveToolForHash('clipboard');
     const settingsTool = resolveToolForHash('settings');
+    const airdropSub = fileTool.subViews?.find((s) => s.id === 'airdrop');
 
     const emptyCtx: ToolBadgeContext = {
       pendingApprovals: 0,
       activeTransfers: 0,
       hasUnsavedSettings: false,
+      airdropEnabled: false,
+      airdropPendingReceives: 0,
     };
     const activeCtx: ToolBadgeContext = {
       pendingApprovals: 3,
       activeTransfers: 1,
       hasUnsavedSettings: true,
+      airdropEnabled: true,
+      airdropPendingReceives: 2,
     };
 
     expect(fileTool.badgeCount?.(emptyCtx)).toBe(0);
-    expect(fileTool.badgeCount?.(activeCtx)).toBe(3);
+    expect(fileTool.badgeCount?.(activeCtx)).toBe(5);
     expect(fileTool.subViews?.find((s) => s.id === 'receives')?.badgeCount?.(activeCtx)).toBe(3);
+    expect(airdropSub?.disabled?.(emptyCtx)).toBe(true);
+    expect(airdropSub?.disabled?.(activeCtx)).toBe(false);
+    expect(airdropSub?.badgeCount?.(activeCtx)).toBe(2);
     expect(clipboardTool.badgeCount).toBeUndefined();
     expect(settingsTool.badgeCount?.(emptyCtx)).toBe(0);
     expect(settingsTool.badgeCount?.(activeCtx)).toBe(1);
@@ -217,25 +268,187 @@ describe('tool module registry and hash routing', () => {
       locale: 'zh-CN',
       lanBaseURL: 'http://192.168.1.10:8080',
       settingsRevision: 1,
+      airdropEnabled: false,
       notify: () => {},
       openConfirm: () => {},
       onNavigate: () => {},
       onBadgeChange: () => {},
       onConnectionChange: () => {},
       onSettingsSynced: () => {},
+      onPluginsSynced: () => {},
     };
     expect(Object.keys(shellProps).sort()).toEqual([
+      'airdropEnabled',
       'lanBaseURL',
       'locale',
       'notify',
       'onBadgeChange',
       'onConnectionChange',
       'onNavigate',
+      'onPluginsSynced',
       'onSettingsSynced',
       'openConfirm',
       'routeHash',
       'settingsRevision',
     ]);
+  });
+});
+
+describe('plugins and AirDrop view helpers', () => {
+  it('reorders plugin IDs cleanly for custom drag sorting', () => {
+    const list = [{ id: 'airdrop' }, { id: 'second' }, { id: 'third' }];
+    expect(reorderPluginIds(list, 'third', 'airdrop')).toEqual(['third', 'airdrop', 'second']);
+    expect(reorderPluginIds(list, 'airdrop', 'airdrop')).toEqual(['airdrop', 'second', 'third']);
+  });
+
+  it('builds sanitized AirDrop plugin config payloads', () => {
+    const payload = buildAirDropPluginConfigPayload({
+      mode: 'concurrent',
+      runtime_dir: '  C:\\Program Files\\nekodrop  ',
+      device_name: '  Workstation  ',
+      discoverable_default: true,
+      auto_restore_on_disable: true,
+      auto_restore_on_exit: true,
+    });
+    expect(payload).toEqual({
+      mode: 'concurrent',
+      runtime_dir: 'C:\\Program Files\\nekodrop',
+      device_name: 'Workstation',
+      discoverable_default: true,
+      auto_restore_on_disable: true,
+      auto_restore_on_exit: true,
+    });
+  });
+
+  it('computes AirDrop radar coordinates, device icon normalization, and Wi-Fi helpers', () => {
+    const pos = computePeerRadarPosition(0, 3);
+    expect(pos.leftPercent).toBeGreaterThan(0);
+    expect(pos.leftPercent).toBeLessThan(100);
+    expect(pos.topPercent).toBeGreaterThan(0);
+    expect(pos.topPercent).toBeLessThan(100);
+
+    expect(normalizeAirDropDeviceType('iPhone')).toBe('iphone');
+    expect(normalizeAirDropDeviceType('iPad')).toBe('ipad');
+    expect(normalizeAirDropDeviceType('Mac')).toBe('mac');
+    expect(normalizeAirDropDeviceType('Android')).toBe('android');
+    expect(normalizeAirDropDeviceType('pc')).toBe('pc');
+    expect(normalizeAirDropDeviceType('unknown-hw')).toBe('other');
+
+    expect(wifiBandLabel(149)).toBe('5G');
+    expect(wifiBandLabel(6)).toBe('2.4G');
+    expect(wifiBandLabel(0)).toBe('');
+
+    expect(wifiSignalBars(-50)).toBe(3);
+    expect(wifiSignalBars(-68)).toBe(2);
+    expect(wifiSignalBars(-85)).toBe(1);
+
+    expect(isWiFiNetworkSecured('WPA2')).toBe(true);
+    expect(isWiFiNetworkSecured('Open')).toBe(false);
+    expect(isWiFiNetworkSecured('')).toBe(false);
+
+    const sorted = sortWiFiNetworks([
+      { ssid: 'Weak-Open', dbm: -80 },
+      { ssid: 'Saved-Mid', dbm: -68, saved: true },
+      { ssid: 'Current-Net', dbm: -72, connected: true, saved: true },
+      { ssid: '   ', dbm: -40 },
+    ]);
+    expect(sorted.map((n) => n.ssid)).toEqual(['Current-Net', 'Saved-Mid', 'Weak-Open']);
+
+    expect(t('zh-CN', 'airdropListeningPause')).toBe('监听中 · 暂停');
+    expect(t('zh-CN', 'airdropListeningStart')).toBe('开启监听');
+    expect(t('en', 'airdropListeningPause')).toBe('Listening · Pause');
+    expect(t('en', 'airdropListeningStart')).toBe('Start Listening');
+    expect(t('zh-CN', 'airdropWifiSelect')).toBe('选择 Wi-Fi');
+    expect(t('en', 'airdropWifiSelect')).toBe('Select Wi-Fi');
+
+    expect(formatWiFiError('zh-CN', '')).toBe('');
+    expect(formatWiFiError('en', '   ')).toBe('');
+    expect(formatWiFiError('zh-CN', 'unsupported-network:tkip-group')).toContain('TKIP');
+    expect(formatWiFiError('zh-CN', 'unsupported-network:tkip-group')).toContain('(unsupported-network:tkip-group)');
+    expect(formatWiFiError('en', 'unsupported-network:tkip-group')).toContain('WPA2-PSK (AES)');
+    expect(formatWiFiError('zh-CN', 'no compatible access point ready to retry yet')).toContain('未找到兼容的接入点');
+    expect(formatWiFiError('en', 'no compatible access point ready to retry yet')).toContain('No compatible access point ready:');
+    expect(formatWiFiError('zh-CN', 'wrong-password')).toContain('密码错误');
+    expect(formatWiFiError('en', 'auth-failed')).toContain('authentication failed');
+    expect(formatWiFiError('zh-CN', 'some-other-error')).toBe('some-other-error');
+  });
+
+  it('formats Apple Identity capsule labels, readiness, and pending plugin modal handoff', () => {
+    const anonStatus = {
+      enabled: true,
+      device_name: 'PC',
+      service_connected: true,
+      runtime_found: true,
+      engine_ready: true,
+      driver_state: 'oem_windows',
+      mode: 'ondemand',
+      cards: [],
+      bluetooth_ready: false,
+      discoverable: 'everyone',
+      discoverable_remaining_seconds: 0,
+      apple_id_enabled: false,
+      receive_mode: 'everyone',
+      apple_identity: {
+        present: false,
+        contact_count: 0,
+        can_sign_in: true,
+        has_local_state: false,
+        signin_state: 'idle',
+      },
+      peers: [],
+      transfers: [],
+      queued_files: [],
+    };
+    expect(isAppleIdentityReady(anonStatus)).toBe(false);
+    expect(formatIdentityCapsuleLabel('zh-CN', anonStatus)).toBe('匿名 · 所有人');
+    expect(formatIdentityCapsuleLabel('en', anonStatus)).toBe('Anonymous · Everyone');
+
+    const everyoneWithCert = {
+      ...anonStatus,
+      apple_id_enabled: true,
+      receive_mode: 'everyone',
+      apple_identity: {
+        present: true,
+        source: 'appleid',
+        account: 'user@icloud.com',
+        contact_count: 10,
+        can_sign_in: true,
+        has_local_state: true,
+        signin_state: 'idle',
+      },
+    };
+    expect(isAppleIdentityReady(everyoneWithCert)).toBe(true);
+    expect(formatIdentityCapsuleLabel('zh-CN', everyoneWithCert)).toBe('Apple ID · 所有人');
+
+    const contactsOnly = { ...everyoneWithCert, receive_mode: 'contacts' };
+    expect(formatIdentityCapsuleLabel('zh-CN', contactsOnly)).toBe('Apple ID · 仅限联系人');
+    expect(formatIdentityCapsuleLabel('en', contactsOnly)).toBe('Apple ID · Contacts Only');
+
+    requestOpenPluginModal('airdrop');
+    expect(consumePendingPluginModal()).toBe('airdrop');
+    expect(consumePendingPluginModal()).toBeNull();
+
+    expect(
+      buildAirDropPluginConfigPayload({
+        mode: 'concurrent',
+        runtime_dir: '',
+        device_name: 'PC',
+        discoverable_default: true,
+        auto_restore_on_disable: true,
+        auto_restore_on_exit: true,
+        apple_id_enabled: true,
+        receive_mode: 'contacts',
+      })
+    ).toEqual({
+      mode: 'concurrent',
+      runtime_dir: '',
+      device_name: 'PC',
+      discoverable_default: true,
+      auto_restore_on_disable: true,
+      auto_restore_on_exit: true,
+      apple_id_enabled: true,
+      receive_mode: 'contacts',
+    });
   });
 });
 
@@ -354,5 +567,233 @@ describe('desktop window chrome helpers', () => {
     expect(t('en', 'windowMaximize')).toBe('Maximize');
     expect(t('en', 'windowRestore')).toBe('Restore');
     expect(t('en', 'windowClose')).toBe('Close');
+  });
+});
+
+describe('plugin marketplace and runtime lifecycle helpers', () => {
+  it('merges local plugins with remote catalog entries safely and handles null arrays', () => {
+    const mergedNull = mergeMarketplaceEntries(null, undefined);
+    expect(mergedNull).toEqual([]);
+
+    const merged = mergeMarketplaceEntries(
+      [
+        {
+          id: 'airdrop',
+          name: 'AirDrop',
+          display_name: 'AirDrop 隔空投送',
+          version: '1.0.0',
+          author: 'LocalBridge',
+          category: 'transfer',
+          description: 'AWDL transfer',
+          icon: 'airdrop',
+          enabled: false,
+          order: 0,
+          added_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+          usage_count: 3,
+          runtime_kind: 'sidecar_service',
+          has_runtime: true,
+          tags: ['apple', 'awdl'],
+          license: 'GPL-2.0 / MIT (Sidecar)',
+          config: {},
+        },
+      ],
+      [
+        {
+          id: 'airdrop',
+          name: 'AirDrop',
+          category: 'transfer',
+          description: 'AWDL transfer',
+          version: '1.1.0',
+          runtime_kind: 'sidecar_service',
+          has_runtime: true,
+          tags: ['apple', 'awdl', 'wifi'],
+        },
+        {
+          id: 'lan-clip-sync',
+          name: 'lan-clip-sync',
+          display_name: 'Clipboard Sync',
+          category: 'utility',
+          description: 'Cross-device clipboard relay',
+          version: '0.2.0',
+          runtime_kind: 'sidecar_binary',
+          has_runtime: true,
+          tags: ['clipboard', 'sync'],
+          license: 'MIT',
+          compiled_in: false,
+          release_page_url: 'https://github.com/XyUFlaW1eSs/LocalBridge/releases',
+        },
+      ]
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0].compiledIn).toBe(true);
+    expect(merged[0].hasRuntime).toBe(true);
+    expect(merged[1].compiledIn).toBe(false);
+    expect(merged[1].displayName).toBe('Clipboard Sync');
+
+    expect(collectMarketplaceCategories(merged)).toEqual(['all', 'transfer', 'utility']);
+    expect(filterMarketplaceEntries(merged, { category: 'utility' }).map((e) => e.id)).toEqual([
+      'lan-clip-sync',
+    ]);
+    expect(filterMarketplaceEntries(merged, { query: 'awdl' }).map((e) => e.id)).toEqual([
+      'airdrop',
+    ]);
+    expect(filterMarketplaceEntries(merged, { query: 'RELAY' }).map((e) => e.id)).toEqual([
+      'lan-clip-sync',
+    ]);
+    expect(filterMarketplaceEntries(merged, { category: 'network', query: '' })).toEqual([]);
+  });
+
+  it('normalizes market settings and validates HTTPS mirror URLs', () => {
+    expect(normalizeMarketSettings(null)).toEqual({
+      manifest_url: '',
+      mirror_base: '',
+      custom_sources: [],
+    });
+    expect(
+      normalizeMarketSettings({
+        manifest_url: '  https://example.com/manifest.json  ',
+        mirror_base: ' https://gh-proxy.com/ ',
+        custom_sources: [' https://mirror.example.com/a.json ', '', null as unknown as string],
+      })
+    ).toEqual({
+      manifest_url: 'https://example.com/manifest.json',
+      mirror_base: 'https://gh-proxy.com/',
+      custom_sources: ['https://mirror.example.com/a.json'],
+    });
+
+    expect(isValidHttpsUrl('', true)).toBe(true);
+    expect(isValidHttpsUrl('', false)).toBe(false);
+    expect(isValidHttpsUrl('https://gh-proxy.com/', true)).toBe(true);
+    expect(isValidHttpsUrl('http://insecure.example.com/', true)).toBe(false);
+    expect(isValidHttpsUrl('javascript:alert(1)', true)).toBe(false);
+    expect(isSafeHttpUrl('https://github.com/XyUFlaW1eSs/LocalBridge/releases')).toBe(true);
+    expect(isSafeHttpUrl('javascript:alert(1)')).toBe(false);
+  });
+
+  it('builds generic config_schema drafts and sanitized payloads', () => {
+    const schema = [
+      { key: 'port', label: 'Port', type: 'number', default_value: 8090 },
+      { key: 'auto_start', label: 'Auto Start', type: 'boolean', default_value: true },
+      { key: 'endpoint', label: 'Endpoint', type: 'string', default_value: '' },
+      { key: 'mode', label: 'Mode', type: 'select', default_value: 'fast' },
+    ];
+    const draft = buildGenericConfigDraft(schema, { endpoint: '  https://a.local  ' });
+    expect(draft).toEqual({
+      port: 8090,
+      auto_start: true,
+      endpoint: '  https://a.local  ',
+      mode: 'fast',
+    });
+    expect(buildGenericConfigPayload(schema, draft)).toEqual({
+      port: 8090,
+      auto_start: true,
+      endpoint: 'https://a.local',
+      mode: 'fast',
+    });
+  });
+
+  it('normalizes runtime status safely and maps state/source/variant badges', () => {
+    const normalized = normalizeRuntimeStatus({
+      plugin_id: 'airdrop',
+      runtime_kind: 'sidecar_service',
+      state: 'ready',
+      source: 'bundled',
+      installed_version: '1.0.0',
+      variant: 'localbridge-patched',
+      managed_by_localbridge: true,
+      service_installed: true,
+      service_running: true,
+      service_path_mismatch: false,
+      conflict_detected: false,
+      conflict_detail: '',
+      can_provision: false,
+      can_repair: true,
+      can_uninstall: true,
+      can_switch_to_bundled: false,
+      pending_upgrade: false,
+      warnings: null as unknown as string[],
+      notice: '',
+      progress: null as unknown as never,
+    });
+    expect(normalized.warnings).toEqual([]);
+    expect(normalized.progress.action).toBe('idle');
+    expect(isRuntimeActionActive(normalized)).toBe(false);
+    expect(
+      isRuntimeActionActive({
+        ...normalized,
+        progress: { ...normalized.progress, action: 'downloading' },
+      })
+    ).toBe(true);
+
+    expect(runtimeStateBadgeInfo('ready').toneClass).toBe('status-pill-ok');
+    expect(runtimeStateBadgeInfo('bundled_uninitialized').toneClass).toBe('status-pill-accent');
+    expect(runtimeStateBadgeInfo('path_mismatch').toneClass).toBe('status-pill-warn');
+    expect(runtimeStateBadgeInfo('conflict').toneClass).toBe('status-pill-warn');
+    expect(runtimeStateBadgeInfo('incompatible').toneClass).toBe('status-pill-danger');
+    expect(runtimeStateBadgeInfo('error').toneClass).toBe('status-pill-danger');
+    expect(runtimeStateBadgeInfo('not_installed').toneClass).toBe('status-pill-muted');
+
+    expect(runtimeSourceLabelKey('bundled')).toBe('pluginRuntimeSourceBundled');
+    expect(runtimeSourceLabelKey('downloaded')).toBe('pluginRuntimeSourceDownloaded');
+    expect(runtimeSourceLabelKey('external_nekodrop')).toBe('pluginRuntimeSourceExternal');
+    expect(runtimeSourceLabelKey('configured')).toBe('pluginRuntimeSourceConfigured');
+    expect(runtimeSourceLabelKey('')).toBeNull();
+
+    const patched = runtimeVariantBadgeInfo('localbridge-patched');
+    expect(patched && t('zh-CN', patched.labelKey)).toBe('LocalBridge 修复版');
+    const upstream = runtimeVariantBadgeInfo('upstream');
+    expect(upstream && t('zh-CN', upstream.labelKey)).toBe('上游原版');
+  });
+
+  it('localizes file-transfer category and resolves catalog release page URL fallback cleanly', () => {
+    expect(categoryLabel('zh-CN', 'file-transfer')).toBe('传输与共享');
+    expect(categoryLabel('en', 'file-transfer')).toBe('Transfer & Sharing');
+    expect(categoryLabel('zh-CN', 'transfer')).toBe('传输与共享');
+    expect(categoryLabel('en', 'custom-cat')).toBe('custom-cat');
+
+    expect(
+      resolveCatalogReleaseUrl({
+        id: 'x',
+        name: 'x',
+        category: 'file-transfer',
+        description: '',
+        version: '1.0.0',
+        runtime_spec: {
+          id: 'x',
+          runtime_kind: 'sidecar_binary',
+          target_subdir: 'plugins/x',
+          default_manifest_url: 'https://example.com/manifest.json',
+          default_release_page_url: 'https://example.com/spec-releases',
+          upstream_repo_url: '',
+          requires_elevation: false,
+          supports_mirror: true,
+        },
+        release_page_url: 'https://example.com/legacy-releases',
+      })
+    ).toBe('https://example.com/spec-releases');
+
+    expect(
+      resolveCatalogReleaseUrl({
+        id: 'y',
+        name: 'y',
+        category: 'utility',
+        description: '',
+        version: '1.0.0',
+        release_page_url: 'https://example.com/legacy-releases',
+      })
+    ).toBe('https://example.com/legacy-releases');
+
+    expect(
+      resolveCatalogReleaseUrl({
+        id: 'z',
+        name: 'z',
+        category: 'utility',
+        description: '',
+        version: '1.0.0',
+        release_page_url: 'javascript:alert(1)',
+      })
+    ).toBe('https://github.com/XyUFlaW1eSs/LocalBridge/releases');
   });
 });

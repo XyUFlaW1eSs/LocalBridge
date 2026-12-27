@@ -259,8 +259,8 @@ func (h *windowsHost) run(ready chan<- error) {
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
 			Title:  "LocalBridge",
-			Width:  1180,
-			Height: 760,
+			Width:  1320,
+			Height: 840,
 			IconId: appIconResourceID,
 			Center: true,
 		},

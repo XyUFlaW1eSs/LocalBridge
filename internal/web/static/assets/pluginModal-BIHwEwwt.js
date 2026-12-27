@@ -1,0 +1,1 @@
+const o="lb.openPluginModal";let t=null;function i(n){const e=n.trim();if(e){t=e;try{typeof window<"u"&&window.sessionStorage&&window.sessionStorage.setItem(o,e)}catch{}}}function s(){let n=t;t=null;try{if(typeof window<"u"&&window.sessionStorage){const e=window.sessionStorage.getItem(o);e&&(n=e),window.sessionStorage.removeItem(o)}}catch{}return n}export{s as c,i as r};

@@ -391,3 +391,56 @@ func TestApplyDefaultGoMemLimit(t *testing.T) {
 		}
 	})
 }
+
+func TestRunLocalBridgeAirDropOwnerAndWarmHandoff(t *testing.T) {
+	cfg := config.Default()
+	lease := &testLease{}
+	runtime := &testApplication{exit: make(chan struct{})}
+	close(runtime.exit)
+
+	var queuedBatches [][]string
+	deps := launchDependencies{
+		acquire: func(string) (native.InstanceLease, error) { return lease, nil },
+		build:   func(config.Config, app.Options) (localApplication, error) { return runtime, nil },
+		probe:   func(context.Context, config.Config) (bool, error) { return true, nil },
+		share:   func(context.Context, config.Config, []string, string) (bool, error) { return false, nil },
+		airdropQueue: func(_ context.Context, _ config.Config, paths []string) (bool, error) {
+			queuedBatches = append(queuedBatches, append([]string(nil), paths...))
+			return len(queuedBatches) >= 2, nil
+		},
+		openURL: func(string) error { return nil },
+		now:     time.Now,
+		wait:    func(context.Context, time.Duration) error { return nil },
+	}
+	if err := runLocalBridgeActionWithDependencies(context.Background(), cfg, "", "", launchAirDrop, []string{"photo.jpg"}, deps); err != nil {
+		t.Fatalf("cold-start airdrop launch failed: %v", err)
+	}
+	if len(runtime.views) != 1 || runtime.views[0] != "airdrop" || len(queuedBatches) != 2 {
+		t.Fatalf("expected airdrop view + 2 queue attempts, got views=%v batches=%v", runtime.views, queuedBatches)
+	}
+
+	// Warm handoff to running instance opens #airdrop directly without building
+	opened := ""
+	warmDeps := launchDependencies{
+		acquire: func(string) (native.InstanceLease, error) {
+			t.Fatal("warm airdrop handoff must not acquire owner lock")
+			return nil, nil
+		},
+		build: func(config.Config, app.Options) (localApplication, error) {
+			t.Fatal("warm airdrop handoff must not start second app")
+			return nil, nil
+		},
+		probe:        func(context.Context, config.Config) (bool, error) { return true, nil },
+		share:        func(context.Context, config.Config, []string, string) (bool, error) { return false, nil },
+		airdropQueue: func(context.Context, config.Config, []string) (bool, error) { return true, nil },
+		openURL:      func(url string) error { opened = url; return nil },
+		now:          time.Now,
+		wait:         func(context.Context, time.Duration) error { return nil },
+	}
+	if err := runLocalBridgeActionWithDependencies(context.Background(), cfg, "", "", launchAirDrop, []string{"photo.jpg"}, warmDeps); err != nil {
+		t.Fatalf("warm airdrop handoff failed: %v", err)
+	}
+	if !strings.HasSuffix(opened, "/app/#airdrop") {
+		t.Fatalf("expected #airdrop URL, got %q", opened)
+	}
+}

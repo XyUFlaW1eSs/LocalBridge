@@ -52,6 +52,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "print version")
 	checkConfig := flag.Bool("check-config", false, "validate configuration and print redacted effective values")
 	shareFiles := flag.Bool("share", false, "share file arguments through LocalBridge")
+	airdropFiles := flag.Bool("airdrop-send", false, "send file arguments through LocalBridge AirDrop")
 	supportBundle := flag.String("support-bundle", "", "write a redacted diagnostics ZIP to this path and exit")
 	credentialAction := flag.String("credential-action", "", "credential operation: set, delete, or status")
 	credentialName := flag.String("credential-name", "", "credential reference name for the operation")
@@ -112,17 +113,27 @@ func main() {
 		}
 		return
 	}
+	if *shareFiles && *airdropFiles {
+		cliLogger.Error("-share and -airdrop-send cannot be combined")
+		os.Exit(2)
+	}
 	var paths []string
-	if *shareFiles {
+	if *shareFiles || *airdropFiles {
 		paths, err = native.ValidateSharePaths(flag.Args())
 		if err != nil {
-			cliLogger.Error("invalid share selection", "error", err)
+			cliLogger.Error("invalid file selection", "error", err)
 			os.Exit(2)
 		}
 	}
+	action := launchNormal
+	if *shareFiles {
+		action = launchShare
+	} else if *airdropFiles {
+		action = launchAirDrop
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := runLocalBridge(ctx, cfg, resolvedConfigPath, executable, *shareFiles, paths); err != nil {
+	if err := runLocalBridgeWithAction(ctx, cfg, resolvedConfigPath, executable, action, paths); err != nil {
 		cliLogger.Error("LocalBridge did not start", "error", err)
 		os.Exit(1)
 	}
@@ -264,6 +275,33 @@ func shareViaRunningServiceWithContext(ctx context.Context, cfg config.Config, p
 		return false, errors.New("share idempotency key must not be empty")
 	}
 	request.Header.Set("Idempotency-Key", idempotencyKey)
+	response, err := client.Do(request)
+	if err != nil {
+		return false, nil
+	}
+	defer response.Body.Close()
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+		return true, fmt.Errorf("service returned %s", response.Status)
+	}
+	return true, nil
+}
+
+func airdropViaRunningServiceWithContext(ctx context.Context, cfg config.Config, paths []string) (bool, error) {
+	body, err := json.Marshal(map[string]any{"paths": paths})
+	if err != nil {
+		return false, err
+	}
+	endpoint := localEndpoint(cfg)
+	client, err := transport.NewClient(2 * time.Second).HTTPClient(endpoint)
+	if err != nil {
+		return false, nil
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s://127.0.0.1:%d/api/v1/airdrop/queue", serverScheme(cfg), cfg.Server.Port), bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	request.Header.Set("Content-Type", "application/json")
 	response, err := client.Do(request)
 	if err != nil {
 		return false, nil

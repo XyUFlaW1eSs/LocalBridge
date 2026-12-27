@@ -31,14 +31,23 @@ type localApplication interface {
 	OpenGUI(string) error
 }
 
+type launchAction int
+
+const (
+	launchNormal launchAction = iota
+	launchShare
+	launchAirDrop
+)
+
 type launchDependencies struct {
-	acquire func(string) (native.InstanceLease, error)
-	build   func(config.Config, app.Options) (localApplication, error)
-	probe   func(context.Context, config.Config) (bool, error)
-	share   func(context.Context, config.Config, []string, string) (bool, error)
-	openURL func(string) error
-	now     func() time.Time
-	wait    func(context.Context, time.Duration) error
+	acquire      func(string) (native.InstanceLease, error)
+	build        func(config.Config, app.Options) (localApplication, error)
+	probe        func(context.Context, config.Config) (bool, error)
+	share        func(context.Context, config.Config, []string, string) (bool, error)
+	airdropQueue func(context.Context, config.Config, []string) (bool, error)
+	openURL      func(string) error
+	now          func() time.Time
+	wait         func(context.Context, time.Duration) error
 }
 
 func defaultLaunchDependencies() launchDependencies {
@@ -47,10 +56,11 @@ func defaultLaunchDependencies() launchDependencies {
 		build: func(cfg config.Config, options app.Options) (localApplication, error) {
 			return app.NewWithOptions(cfg, options)
 		},
-		probe:   probeRunningServiceWithContext,
-		share:   shareViaRunningServiceWithContext,
-		openURL: native.OpenURL,
-		now:     time.Now,
+		probe:        probeRunningServiceWithContext,
+		share:        shareViaRunningServiceWithContext,
+		airdropQueue: airdropViaRunningServiceWithContext,
+		openURL:      native.OpenURL,
+		now:          time.Now,
 		wait: func(ctx context.Context, delay time.Duration) error {
 			timer := time.NewTimer(delay)
 			defer timer.Stop()
@@ -65,22 +75,42 @@ func defaultLaunchDependencies() launchDependencies {
 }
 
 func runLocalBridge(ctx context.Context, cfg config.Config, configPath, executable string, share bool, paths []string) error {
-	return runLocalBridgeWithDependencies(ctx, cfg, configPath, executable, share, paths, defaultLaunchDependencies())
+	action := launchNormal
+	if share {
+		action = launchShare
+	}
+	return runLocalBridgeActionWithDependencies(ctx, cfg, configPath, executable, action, paths, defaultLaunchDependencies())
+}
+
+func runLocalBridgeWithAction(ctx context.Context, cfg config.Config, configPath, executable string, action launchAction, paths []string) error {
+	return runLocalBridgeActionWithDependencies(ctx, cfg, configPath, executable, action, paths, defaultLaunchDependencies())
 }
 
 func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, configPath, executable string, share bool, paths []string, deps launchDependencies) (resultErr error) {
+	action := launchNormal
+	if share {
+		action = launchShare
+	}
+	return runLocalBridgeActionWithDependencies(ctx, cfg, configPath, executable, action, paths, deps)
+}
+
+func runLocalBridgeActionWithDependencies(ctx context.Context, cfg config.Config, configPath, executable string, action launchAction, paths []string, deps launchDependencies) (resultErr error) {
 	if deps.acquire == nil || deps.build == nil || deps.probe == nil || deps.share == nil || deps.openURL == nil || deps.now == nil || deps.wait == nil {
 		return errors.New("LocalBridge launcher is not fully configured")
+	}
+	if action == launchAirDrop && deps.airdropQueue == nil {
+		return errors.New("LocalBridge AirDrop launcher is not configured")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	guiURL := fmt.Sprintf("%s://127.0.0.1:%d/app/", serverScheme(cfg), cfg.Server.Port)
 	idempotencyKey := ""
-	if share {
+	if action == launchShare {
 		idempotencyKey = newShareIdempotencyKey()
 	}
-	if share {
+	switch action {
+	case launchShare:
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -91,7 +121,18 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 		if reached {
 			return deps.openURL(guiURL + "#shares")
 		}
-	} else {
+	case launchAirDrop:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		reached, err := deps.airdropQueue(ctx, cfg, paths)
+		if err != nil {
+			return err
+		}
+		if reached {
+			return deps.openURL(guiURL + "#airdrop")
+		}
+	default:
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -112,16 +153,23 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 		if !errors.Is(err, native.ErrInstanceAlreadyRunning) {
 			return err
 		}
-		if share {
+		switch action {
+		case launchShare:
 			if err := waitForShareService(ctx, cfg, paths, idempotencyKey, deps); err != nil {
 				return err
 			}
 			return deps.openURL(guiURL + "#shares")
+		case launchAirDrop:
+			if err := waitForAirDropService(ctx, cfg, paths, deps); err != nil {
+				return err
+			}
+			return deps.openURL(guiURL + "#airdrop")
+		default:
+			if err := waitForService(ctx, cfg, deps); err != nil {
+				return err
+			}
+			return deps.openURL(guiURL)
 		}
-		if err := waitForService(ctx, cfg, deps); err != nil {
-			return err
-		}
-		return deps.openURL(guiURL)
 	}
 	defer func() {
 		if releaseErr := lease.Release(); resultErr == nil && releaseErr != nil {
@@ -158,7 +206,7 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 	} else {
 		runtime.Logger().Info("LocalBridge ready", "version", version.Value)
 	}
-	if share {
+	if action == launchShare {
 		reached, err := deps.share(ctx, cfg, paths, idempotencyKey)
 		if err != nil {
 			_ = shutdownAndLog()
@@ -168,10 +216,23 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 			_ = shutdownAndLog()
 			return errors.New("LocalBridge service stopped before the file share was submitted")
 		}
+	} else if action == launchAirDrop {
+		reached, err := deps.airdropQueue(ctx, cfg, paths)
+		if err != nil {
+			_ = shutdownAndLog()
+			return err
+		}
+		if !reached {
+			_ = shutdownAndLog()
+			return errors.New("LocalBridge service stopped before AirDrop staging was submitted")
+		}
 	}
 	view := ""
-	if share {
+	switch action {
+	case launchShare:
 		view = "shares"
+	case launchAirDrop:
+		view = "airdrop"
 	}
 	if err := runtime.OpenGUI(view); err != nil {
 		runtime.Logger().Warn("failed to open GUI", "error", err)
@@ -181,6 +242,12 @@ func runLocalBridgeWithDependencies(ctx context.Context, cfg config.Config, conf
 	case <-runtime.ExitRequests():
 	}
 	return shutdownAndLog()
+}
+
+func waitForAirDropService(ctx context.Context, cfg config.Config, paths []string, deps launchDependencies) error {
+	return waitForReady(ctx, serviceReadyTimeout, serviceRetryDelay, deps.now, deps.wait, func() (bool, error) {
+		return deps.airdropQueue(ctx, cfg, paths)
+	})
 }
 
 func waitForShareService(ctx context.Context, cfg config.Config, paths []string, idempotencyKey string, deps launchDependencies) error {

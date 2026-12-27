@@ -5,6 +5,7 @@ import type {
   ConfirmDialogOptions,
   ConnectionState,
   Locale,
+  PluginItem,
   RouteHash,
   SettingsView,
 } from './types';
@@ -13,6 +14,8 @@ export interface ToolBadgeContext {
   pendingApprovals: number;
   activeTransfers: number;
   hasUnsavedSettings: boolean;
+  airdropEnabled: boolean;
+  airdropPendingReceives: number;
 }
 
 export interface ToolViewProps {
@@ -20,12 +23,14 @@ export interface ToolViewProps {
   locale: Locale;
   lanBaseURL: string;
   settingsRevision: number;
+  airdropEnabled: boolean;
   notify: (text: string, tone?: 'info' | 'success' | 'error') => void;
   openConfirm: (options: ConfirmDialogOptions) => void;
   onNavigate: (hash: RouteHash) => void;
   onBadgeChange: (patch: Partial<ToolBadgeContext>) => void;
   onConnectionChange: (state: ConnectionState) => void;
   onSettingsSynced: (settings: SettingsView) => void;
+  onPluginsSynced: (plugins: PluginItem[]) => void;
 }
 
 export interface ToolSubView {
@@ -33,6 +38,7 @@ export interface ToolSubView {
   routeHash: RouteHash;
   labelKey: TranslationKey;
   badgeCount?: (ctx: ToolBadgeContext) => number;
+  disabled?: (ctx: ToolBadgeContext) => boolean;
 }
 
 export interface ToolModule {
@@ -49,11 +55,11 @@ export interface ToolModule {
 export const TOOL_REGISTRY: readonly ToolModule[] = [
   {
     id: 'file-transfer',
-    routeHashes: ['shares', 'receives'],
+    routeHashes: ['shares', 'receives', 'airdrop'],
     defaultHash: 'shares',
     labelKey: 'toolFileTransfer',
     icon: 'transfer',
-    badgeCount: (ctx) => ctx.pendingApprovals,
+    badgeCount: (ctx) => ctx.pendingApprovals + ctx.airdropPendingReceives,
     subViews: [
       {
         id: 'shares',
@@ -66,6 +72,13 @@ export const TOOL_REGISTRY: readonly ToolModule[] = [
         labelKey: 'subReceives',
         badgeCount: (ctx) => ctx.pendingApprovals,
       },
+      {
+        id: 'airdrop',
+        routeHash: 'airdrop',
+        labelKey: 'subAirDrop',
+        badgeCount: (ctx) => ctx.airdropPendingReceives,
+        disabled: (ctx) => !ctx.airdropEnabled,
+      },
     ],
     load: () => import('./views/FileTransferView'),
   },
@@ -76,6 +89,14 @@ export const TOOL_REGISTRY: readonly ToolModule[] = [
     labelKey: 'toolClipboard',
     icon: 'clipboard',
     load: () => import('./views/ClipboardView'),
+  },
+  {
+    id: 'plugins',
+    routeHashes: ['plugins'],
+    defaultHash: 'plugins',
+    labelKey: 'toolPlugins',
+    icon: 'plugins',
+    load: () => import('./views/PluginsView'),
   },
   {
     id: 'settings',

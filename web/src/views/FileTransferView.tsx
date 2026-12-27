@@ -17,19 +17,21 @@ import type {
   ShareItem,
   UploadRecord,
 } from '../types';
+import AirDropView from './AirDropView';
 import { ReceivesWorkbench } from './ReceivesWorkbench';
 import { SharesWorkbench } from './SharesWorkbench';
 
-export default function FileTransferView({
-  routeHash,
-  locale,
-  lanBaseURL,
-  settingsRevision,
-  notify,
-  openConfirm,
-  onBadgeChange,
-  onConnectionChange,
-}: ToolViewProps) {
+export default function FileTransferView(props: ToolViewProps) {
+  const {
+    routeHash,
+    locale,
+    lanBaseURL,
+    settingsRevision,
+    notify,
+    openConfirm,
+    onBadgeChange,
+    onConnectionChange,
+  } = props;
   const [shares, setShares] = useState<ShareItem[]>([]);
   const [receives, setReceives] = useState<ReceiveRecord[]>([]);
   const [uploads, setUploads] = useState<UploadRecord[]>([]);
@@ -330,9 +332,14 @@ export default function FileTransferView({
     syncUploadBadges([]);
   }, [syncUploadBadges]);
 
+  if (routeHash === 'airdrop') {
+    return <AirDropView key="airdrop" {...props} />;
+  }
+
   if (routeHash === 'receives') {
     return (
       <ReceivesWorkbench
+        key="receives"
         locale={locale}
         receives={receives}
         uploads={uploads}
@@ -349,6 +356,7 @@ export default function FileTransferView({
 
   return (
     <SharesWorkbench
+      key="shares"
       locale={locale}
       lanBaseURL={effectiveLanBaseURL}
       lanNotice={lanNotice}

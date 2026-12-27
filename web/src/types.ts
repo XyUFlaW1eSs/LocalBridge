@@ -1,8 +1,9 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type Locale = 'zh-CN' | 'en';
-export type RouteHash = 'shares' | 'receives' | 'clipboard' | 'settings';
+export type RouteHash = 'shares' | 'receives' | 'airdrop' | 'clipboard' | 'plugins' | 'settings';
 export type ConnectionState = 'connecting' | 'connected' | 'error';
 export type TrayMemoryMode = 'hide' | 'delayed_release' | 'immediate_release';
+export type PluginSortMode = 'custom' | 'usage' | 'added_at' | 'updated_at';
 
 export const DEFAULT_TRAY_MEMORY_MODE: TrayMemoryMode = 'delayed_release';
 
@@ -142,4 +143,285 @@ export interface ConfirmDialogOptions {
   cancelLabel?: string;
   tone?: 'primary' | 'danger';
   onConfirm: () => Promise<void> | void;
+}
+
+export type PluginRuntimeKind =
+  | 'builtin'
+  | 'sidecar_service'
+  | 'sidecar_binary'
+  | 'external_app';
+
+export interface PluginConfigOption {
+  value: string;
+  label: string;
+}
+
+export interface PluginConfigField {
+  key: string;
+  label: string;
+  description?: string;
+  type: 'string' | 'boolean' | 'select' | 'number' | string;
+  default_value?: unknown;
+  options?: PluginConfigOption[];
+  placeholder?: string;
+}
+
+export interface PluginRuntimeSpec {
+  id: string;
+  runtime_kind: PluginRuntimeKind | string;
+  target_subdir: string;
+  default_manifest_url: string;
+  default_release_page_url: string;
+  upstream_repo_url: string;
+  requires_elevation: boolean;
+  supports_mirror: boolean;
+}
+
+export interface MarketSettings {
+  manifest_url: string;
+  mirror_base: string;
+  custom_sources: string[];
+}
+
+export interface PluginCatalogItem {
+  id: string;
+  name: string;
+  display_name?: string;
+  category: string;
+  description: string;
+  author?: string;
+  icon?: string;
+  runtime_kind?: PluginRuntimeKind | string;
+  has_runtime?: boolean;
+  version: string;
+  latest_version?: string;
+  min_app_version?: string;
+  asset_name?: string;
+  download_url?: string;
+  mirrored_url?: string;
+  size_bytes?: number;
+  sha256?: string;
+  upstream_source?: string;
+  license?: string;
+  appleid_variant?: string;
+  tags?: string[];
+  workspace_route?: string;
+  builtin?: boolean;
+  enabled?: boolean;
+  installed?: boolean;
+  compiled_in?: boolean;
+  update_available?: boolean;
+  compatible?: boolean;
+  requires_app_upgrade?: boolean;
+  release_page_url?: string;
+  upstream_repo_url?: string;
+  runtime_spec?: PluginRuntimeSpec;
+  runtime_state?: string;
+  runtime?: PluginRuntimeStatus;
+}
+
+export interface PluginCatalogResponse {
+  items: PluginCatalogItem[];
+  manifest_url: string;
+  mirror_base: string;
+  fetched_at?: string;
+  remote_error?: string;
+}
+
+export type PluginRuntimeState =
+  | 'not_installed'
+  | 'bundled_uninitialized'
+  | 'ready'
+  | 'path_mismatch'
+  | 'conflict'
+  | 'incompatible'
+  | 'error';
+
+export type PluginRuntimeSource =
+  | ''
+  | 'bundled'
+  | 'downloaded'
+  | 'external_nekodrop'
+  | 'configured';
+
+export interface PluginRuntimeProgress {
+  action: string;
+  percent: number;
+  bytes_done: number;
+  bytes_total: number;
+  message: string;
+  error: string;
+  updated_at: string;
+}
+
+export interface PluginRuntimeStatus {
+  plugin_id: string;
+  runtime_kind: PluginRuntimeKind | string;
+  state: PluginRuntimeState | string;
+  source: PluginRuntimeSource | string;
+  installed_version: string;
+  variant: 'localbridge-patched' | 'upstream' | '' | string;
+  managed_by_localbridge: boolean;
+  service_installed: boolean;
+  service_running: boolean;
+  service_path_mismatch: boolean;
+  conflict_detected: boolean;
+  conflict_detail: string;
+  can_provision: boolean;
+  can_repair: boolean;
+  can_uninstall: boolean;
+  can_switch_to_bundled: boolean;
+  pending_upgrade: boolean;
+  warnings: string[];
+  notice: string;
+  spec?: PluginRuntimeSpec;
+  progress: PluginRuntimeProgress;
+}
+
+export interface PluginItem {
+  id: string;
+  name: string;
+  display_name: string;
+  version: string;
+  author: string;
+  category: string;
+  description: string;
+  icon: string;
+  enabled: boolean;
+  order: number;
+  added_at: string;
+  updated_at: string;
+  usage_count: number;
+  workspace_route?: string;
+  runtime_kind?: PluginRuntimeKind | string;
+  has_runtime?: boolean;
+  tags?: string[];
+  license?: string;
+  runtime_spec?: PluginRuntimeSpec;
+  config_schema?: PluginConfigField[];
+  config: Record<string, unknown>;
+}
+
+export interface AirDropNIC {
+  hw: string;
+  name: string;
+  recognized: boolean;
+}
+
+export type AirDropDeviceType = 'iphone' | 'ipad' | 'mac' | 'android' | 'other' | 'pc';
+
+export interface AirDropWiFiNetwork {
+  ssid: string;
+  bssid?: string;
+  channel?: number;
+  dbm?: number;
+  security?: string;
+  saved?: boolean;
+  auto?: boolean;
+  connected?: boolean;
+}
+
+export interface AirDropKnownNetwork {
+  ssid: string;
+  auto: boolean;
+  hidden?: boolean;
+}
+
+export interface AirDropPeer {
+  id: string;
+  name: string;
+  model: string;
+  device_type: AirDropDeviceType | string;
+  device_type_source?: 'custom' | 'auto' | string;
+  rssi: number;
+  verified: boolean;
+  last_seen: string;
+}
+
+export interface AirDropTransfer {
+  id: string;
+  direction: 'send' | 'receive';
+  peer_id?: string;
+  peer_name: string;
+  file_name: string;
+  size: number;
+  progress: number;
+  status: 'pending_approval' | 'queued' | 'transferring' | 'completed' | 'failed' | 'declined' | string;
+  error?: string;
+  saved_name?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AirDropQueuedFile {
+  id: string;
+  name: string;
+  size: number;
+}
+
+export interface AirDropRestoreResult {
+  restored: boolean;
+  method: string;
+  message: string;
+  driver_off: boolean;
+}
+
+export type AppleSignInRegion = 'cn' | 'global';
+export type AppleClientProfile = 'auto' | 'macos-akd' | 'macos-akd-27' | 'icloud-15' | 'itunes';
+
+export interface AppleIdentityStatus {
+  present: boolean;
+  source?: 'appleid' | 'mac' | '' | string;
+  account?: string;
+  region?: AppleSignInRegion | string;
+  country_code?: string;
+  certificate_until?: string;
+  contact_count: number;
+  can_sign_in: boolean;
+  has_local_state: boolean;
+  signin_state: 'idle' | 'working' | 'need_code' | 'done' | 'later' | 'error' | string;
+  signin_sent?: boolean;
+  signin_method?: 'device' | 'sms' | string;
+  signin_message?: string;
+  signin_error?: string;
+  download_progress?: number;
+  pending?: boolean;
+}
+
+export interface AirDropStatus {
+  enabled: boolean;
+  device_name: string;
+  service_connected: boolean;
+  service_state?: 'running' | 'stopped' | 'not_installed' | 'unsupported' | string;
+  runtime_found: boolean;
+  runtime_source?: string;
+  standalone_conflict?: boolean;
+  service_path_mismatch?: boolean;
+  runtime_managed?: boolean;
+  runtime_state?: string;
+  engine_ready: boolean;
+  driver_state: 'oem_windows' | 'awdl_active' | 'restoring' | 'unavailable' | string;
+  mode: 'ondemand' | 'concurrent' | 'off' | string;
+  effective_mode?: string;
+  active_nic?: string;
+  wifi_state?: string;
+  wifi_ssid?: string;
+  wifi_scanning?: boolean;
+  wifi_error?: string;
+  wifi_networks?: AirDropWiFiNetwork[];
+  wifi_known_networks?: AirDropKnownNetwork[];
+  channel?: number;
+  cards: AirDropNIC[];
+  bluetooth_ready: boolean;
+  discoverable: 'off' | 'everyone' | string;
+  discoverable_until?: string;
+  discoverable_remaining_seconds: number;
+  apple_id_enabled?: boolean;
+  receive_mode?: 'everyone' | 'contacts' | string;
+  apple_identity?: AppleIdentityStatus;
+  notice?: string;
+  last_restore?: AirDropRestoreResult;
+  peers: AirDropPeer[];
+  transfers: AirDropTransfer[];
+  queued_files: AirDropQueuedFile[];
 }

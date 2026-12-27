@@ -1,10 +1,11 @@
 import type { ComponentType, JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { fetchReceives, fetchSettings } from './api/client';
+import { fetchPlugins, fetchReceives, fetchSettings } from './api/client';
 import brandLogoUrl from './assets/logo.png';
 import { ConfirmModal } from './components/ConfirmModal';
 import { Icon } from './components/Icons';
 import { Toast } from './components/Toast';
+import { ViewErrorBoundary } from './components/ViewErrorBoundary';
 import { TopResizeHandles, WindowControls } from './components/WindowControls';
 import {
   loadLocale,
@@ -24,6 +25,7 @@ import type {
   ConfirmDialogOptions,
   ConnectionState,
   Locale,
+  PluginItem,
   RouteHash,
   SettingsView as SettingsViewData,
   ThemeMode,
@@ -55,6 +57,8 @@ export function App() {
     pendingApprovals: 0,
     activeTransfers: 0,
     hasUnsavedSettings: false,
+    airdropEnabled: false,
+    airdropPendingReceives: 0,
   });
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -157,11 +161,24 @@ export function App() {
       if (
         next.pendingApprovals === prev.pendingApprovals &&
         next.activeTransfers === prev.activeTransfers &&
-        next.hasUnsavedSettings === prev.hasUnsavedSettings
+        next.hasUnsavedSettings === prev.hasUnsavedSettings &&
+        next.airdropEnabled === prev.airdropEnabled &&
+        next.airdropPendingReceives === prev.airdropPendingReceives
       ) {
         return prev;
       }
       return next;
+    });
+  }, []);
+
+  const handlePluginsSynced = useCallback((syncedPlugins: PluginItem[]) => {
+    const airdropPlugin = syncedPlugins.find((p) => p.id === 'airdrop');
+    const nextEnabled = Boolean(airdropPlugin?.enabled);
+    setBadgeContext((prev) => {
+      if (prev.airdropEnabled === nextEnabled) {
+        return prev;
+      }
+      return { ...prev, airdropEnabled: nextEnabled };
     });
   }, []);
 
@@ -185,9 +202,10 @@ export function App() {
     let cancelled = false;
     const bootstrap = async () => {
       try {
-        const [settingsRes, receivesRes] = await Promise.all([
+        const [settingsRes, receivesRes, pluginsRes] = await Promise.all([
           fetchSettings(),
           fetchReceives(),
+          fetchPlugins(),
         ]);
         if (cancelled) return;
 
@@ -198,6 +216,7 @@ export function App() {
           );
         }
 
+        const airdropPlugin = (pluginsRes.plugins || []).find((p) => p.id === 'airdrop');
         const uploads = receivesRes.uploads || [];
         setBadgeContext((prev) => ({
           pendingApprovals: viewSyncedUploadsRef.current
@@ -209,6 +228,8 @@ export function App() {
           hasUnsavedSettings: viewSyncedSettingsRef.current
             ? prev.hasUnsavedSettings
             : Boolean(settingsRes.has_unsaved_changes),
+          airdropEnabled: Boolean(airdropPlugin?.enabled),
+          airdropPendingReceives: prev.airdropPendingReceives,
         }));
         setConnectionState('connected');
       } catch (err) {
@@ -234,13 +255,20 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  const navigate = useCallback((target: RouteHash) => {
-    setRouteHash(target);
-    const nextHash = `#${target}`;
-    if (window.location.hash !== nextHash && window.history?.replaceState) {
-      window.history.replaceState(null, '', nextHash);
-    }
-  }, []);
+  const navigate = useCallback(
+    (target: RouteHash) => {
+      if (target === 'airdrop' && !badgeContext.airdropEnabled) {
+        notify(t(locale, 'subAirDropDisabledHint'), 'info');
+        return;
+      }
+      setRouteHash(target);
+      const nextHash = `#${target}`;
+      if (window.location.hash !== nextHash && window.history?.replaceState) {
+        window.history.replaceState(null, '', nextHash);
+      }
+    },
+    [badgeContext.airdropEnabled, locale, notify]
+  );
 
   // Active tool & lazy module loading
   const activeTool = useMemo(() => resolveToolForHash(routeHash), [routeHash]);
@@ -435,18 +463,32 @@ export function App() {
                   >
                     {activeTool.subViews.map((sub) => {
                       const active = routeHash === sub.routeHash;
+                      const isDisabled = Boolean(sub.disabled && sub.disabled(badgeContext));
                       const count = sub.badgeCount ? sub.badgeCount(badgeContext) : 0;
                       return (
                         <button
                           key={sub.id}
                           type="button"
-                          class={active ? 'subnav-item active' : 'subnav-item'}
+                          disabled={isDisabled}
+                          aria-disabled={isDisabled}
+                          title={isDisabled ? t(locale, 'subAirDropDisabledHint') : undefined}
+                          class={
+                            isDisabled
+                              ? 'subnav-item subnav-item-disabled'
+                              : active
+                                ? 'subnav-item active'
+                                : 'subnav-item'
+                          }
                           data-view={sub.routeHash}
                           aria-current={active ? 'page' : undefined}
-                          onClick={() => navigate(sub.routeHash)}
+                          onClick={() => {
+                            if (!isDisabled) {
+                              navigate(sub.routeHash);
+                            }
+                          }}
                         >
                           <span>{t(locale, sub.labelKey)}</span>
-                          {count > 0 && <span class="subnav-badge">{count}</span>}
+                          {count > 0 && !isDisabled && <span class="subnav-badge">{count}</span>}
                         </button>
                       );
                     })}
@@ -469,22 +511,27 @@ export function App() {
           )}
 
           <div class="stage-content">
-            {ActiveComponent ? (
-              <ActiveComponent
-                routeHash={routeHash}
-                locale={locale}
-                lanBaseURL={lanBaseURL}
-                settingsRevision={settingsRevision}
-                notify={notify}
-                openConfirm={setConfirmDialog}
-                onNavigate={navigate}
-                onBadgeChange={handleBadgeChange}
-                onConnectionChange={setConnectionState}
-                onSettingsSynced={handleSettingsSynced}
-              />
-            ) : (
-              <div class="loading-stage glass-card">{t(locale, 'loadingModule')}</div>
-            )}
+            <ViewErrorBoundary resetKey={`${activeTool.id}:${routeHash}`} locale={locale}>
+              {ActiveComponent ? (
+                <ActiveComponent
+                  key={activeTool.id}
+                  routeHash={routeHash}
+                  locale={locale}
+                  lanBaseURL={lanBaseURL}
+                  settingsRevision={settingsRevision}
+                  airdropEnabled={badgeContext.airdropEnabled}
+                  notify={notify}
+                  openConfirm={setConfirmDialog}
+                  onNavigate={navigate}
+                  onBadgeChange={handleBadgeChange}
+                  onConnectionChange={setConnectionState}
+                  onSettingsSynced={handleSettingsSynced}
+                  onPluginsSynced={handlePluginsSynced}
+                />
+              ) : (
+                <div class="loading-stage glass-card">{t(locale, 'loadingModule')}</div>
+              )}
+            </ViewErrorBoundary>
           </div>
         </main>
       </div>
