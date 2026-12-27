@@ -349,6 +349,7 @@ func TestAppAggregatesModuleMetadataAndPreservesAuthBoundaries(t *testing.T) {
 		"clipboard.text.pull",
 		"plugins.manage",
 		"airdrop.transfer",
+		"plugin.procbridge",
 		"transport.http",
 	}
 	if !reflect.DeepEqual(capBody.Capabilities, wantCaps) {
@@ -372,6 +373,9 @@ func TestAppAggregatesModuleMetadataAndPreservesAuthBoundaries(t *testing.T) {
 		{http.MethodGet, "/api/v1/plugins", "192.168.1.10:1234", http.StatusUnauthorized},
 		{http.MethodGet, "/api/v1/airdrop/status", "127.0.0.1:1234", http.StatusOK},
 		{http.MethodGet, "/api/v1/airdrop/status", "192.168.1.10:1234", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/procbridge/status", "127.0.0.1:1234", http.StatusOK},
+		{http.MethodGet, "/api/v1/procbridge/status", "192.168.1.10:1234", http.StatusUnauthorized},
+		{http.MethodGet, "/api/v1/plugins/procbridge/runtime", "127.0.0.1:1234", http.StatusOK},
 		{http.MethodGet, "/api/v1/devices", "127.0.0.1:1234", http.StatusUnauthorized},
 		{http.MethodGet, "/share/nonexistent-token", "192.168.1.10:1234", http.StatusNotFound},
 		{http.MethodGet, "/receive/nonexistent-token", "192.168.1.10:1234", http.StatusNotFound},
@@ -420,6 +424,7 @@ func TestAppDisabledModulesOmitCapabilitiesAndRules(t *testing.T) {
 		"device.token.rotate",
 		"plugins.manage",
 		"airdrop.transfer",
+		"plugin.procbridge",
 		"transport.http",
 	}
 	if !reflect.DeepEqual(capBody.Capabilities, wantCaps) {

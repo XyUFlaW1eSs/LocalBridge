@@ -21,6 +21,7 @@ import (
 	deviceModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/device"
 	fileModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/files"
 	pluginsModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/plugins"
+	procbridgeModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/procbridge"
 	settingsModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
 	syncModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/sync"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/native"
@@ -39,9 +40,10 @@ type App struct {
 	server   *server.Server
 	files    *fileModule.Module
 	settings *settingsModule.Module
-	plugins  *pluginsModule.Module
-	airdrop  *airdropModule.Module
-	resolver *network.Resolver
+	plugins    *pluginsModule.Module
+	airdrop    *airdropModule.Module
+	procbridge *procbridgeModule.Module
+	resolver   *network.Resolver
 	native   *native.Module
 	modules  []string
 	exit     chan struct{}
@@ -54,8 +56,10 @@ type Options struct {
 	AirDropPipe           airdropModule.PipeClient
 	AirDropRestorer       airdropModule.Restorer
 	AirDropEngine         airdropModule.EngineRunner
-	AirDropAppleID        airdropModule.AppleIDManager
-	AirDropRuntimeManager pluginsModule.RuntimeManager
+	AirDropAppleID           airdropModule.AppleIDManager
+	AirDropRuntimeManager    pluginsModule.RuntimeManager
+	ProcBridgeClient         procbridgeModule.SidecarClient
+	ProcBridgeRuntimeManager pluginsModule.RuntimeManager
 }
 
 func New(cfg config.Config) (*App, error) {
@@ -171,21 +175,47 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		},
 		AutoAcceptProvider: func() bool { return settings.Store().Get().AutoAccept },
 	}, log.With("module", "airdrop"))
+	var procbridgeInitialEnabled bool
+	var procbridgeInitialCfg procbridgeModule.PluginConfig
+	if rec, ok := pluginsMod.Store().Get("procbridge"); ok {
+		procbridgeInitialEnabled = rec.Enabled
+		procbridgeInitialCfg = procbridgeModule.ParsePluginConfig(rec.Config)
+	} else {
+		procbridgeInitialCfg = procbridgeModule.DefaultPluginConfig()
+	}
+	procbridgeMod := procbridgeModule.New(procbridgeModule.Options{
+		Enabled:    procbridgeInitialEnabled,
+		Config:     procbridgeInitialCfg,
+		Executable: options.Executable,
+		Client:     options.ProcBridgeClient,
+	}, log.With("module", "procbridge"))
+
 	pluginsMod.Store().SetConfigValidator(func(id string, raw map[string]any) (map[string]any, error) {
-		if id == "airdrop" {
+		switch id {
+		case "airdrop":
 			return airdropModule.ValidateConfigMap(raw)
+		case "procbridge":
+			return procbridgeModule.ValidateConfigMap(raw)
+		default:
+			return raw, nil
 		}
-		return raw, nil
 	})
 	pluginsMod.Store().AddToggleHook(func(ctx context.Context, id string, enabled bool) error {
-		if id == "airdrop" {
+		switch id {
+		case "airdrop":
 			return airdropMod.SetEnabled(ctx, enabled)
+		case "procbridge":
+			return procbridgeMod.SetEnabled(ctx, enabled)
+		default:
+			return nil
 		}
-		return nil
 	})
 	pluginsMod.Store().AddConfigListener(func(id string, raw map[string]any) {
-		if id == "airdrop" {
+		switch id {
+		case "airdrop":
 			airdropMod.ApplyConfig(raw)
+		case "procbridge":
+			procbridgeMod.ApplyConfig(raw)
 		}
 	})
 	pluginsMod.SetAppVersion(version.Value)
@@ -200,6 +230,39 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		})
 	}
 	pluginsMod.RegisterRuntimeManager(runtimeMgr)
+	pbRuntimeMgr := options.ProcBridgeRuntimeManager
+	if pbRuntimeMgr == nil {
+		installBase := filepath.Dir(cfg.Settings.StorePath)
+		if strings.TrimSpace(options.Executable) != "" {
+			installBase = filepath.Dir(options.Executable)
+		}
+		pbSpec := pluginsModule.RuntimePackageSpec{
+			ID:                    "procbridge",
+			RuntimeKind:           pluginsModule.RuntimeKindSidecarBinary,
+			TargetSubdir:          "plugins/procbridge",
+			DefaultManifestURL:    pluginsModule.DefaultPluginsManifestURL,
+			DefaultReleasePageURL: pluginsModule.DefaultPluginsReleasePageURL,
+			UpstreamRepoURL:       "https://github.com/basil00/WinDivert/releases",
+			RequiresElevation:     true,
+			SupportsMirror:        true,
+		}
+		if rec, ok := pluginsMod.Store().Get("procbridge"); ok && rec.RuntimeSpec != nil {
+			pbSpec = *rec.RuntimeSpec
+		}
+		if gm, err := pluginsModule.NewGenericSidecarRuntimeManager(pluginsModule.GenericSidecarConfig{
+			Spec:             pbSpec,
+			InstallDir:       filepath.Join(installBase, "plugins", "procbridge"),
+			EntryBinary:      "procbridge.exe",
+			AppVersion:       version.Value,
+			MarketSettingsFn: pluginsMod.Store().GetMarketSettings,
+			Logger:           log.With("module", "procbridge.runtime"),
+		}); err == nil {
+			pbRuntimeMgr = gm
+		}
+	}
+	if pbRuntimeMgr != nil {
+		pluginsMod.RegisterRuntimeManager(pbRuntimeMgr)
+	}
 	if err := manager.Register(pluginsMod); err != nil {
 		return nil, err
 	}
@@ -208,6 +271,10 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		return nil, err
 	}
 	enabledModules = append(enabledModules, "airdrop")
+	if err := manager.Register(procbridgeMod); err != nil {
+		return nil, err
+	}
+	enabledModules = append(enabledModules, "procbridge")
 	exitRequests := make(chan struct{})
 	var exitOnce sync.Once
 	nativeModule, err := native.New(native.Config{
@@ -248,9 +315,10 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		server:   srv,
 		files:    files,
 		settings: settings,
-		plugins:  pluginsMod,
-		airdrop:  airdropMod,
-		resolver: addressResolver,
+		plugins:    pluginsMod,
+		airdrop:    airdropMod,
+		procbridge: procbridgeMod,
+		resolver:   addressResolver,
 		native:   nativeModule,
 		modules:  enabledModules,
 		exit:     exitRequests,

@@ -1,7 +1,7 @@
 param(
     [string]$Version = "2.2.2-A",
     [string]$DownloadUrl = "https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip",
-    [string]$ExpectedSha256 = "0619820713b67961918d3540a574317306880448024833037563937876962a4b",
+    [string]$ExpectedSha256 = "63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15",
     [switch]$SkipSha256Check
 )
 
