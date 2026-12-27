@@ -32,12 +32,27 @@
   }
 
   async function bootstrap() {
-    const tokRes = await fetch('/api/v1/token');
-    if (tokRes.ok) {
-      const d = await tokRes.json();
-      token = d.token || '';
-      $('api-token-preview').textContent = token ? `${token.slice(0, 8)}...${token.slice(-8)}` : '(未启用)';
+    // Accept one-time hash fragment #token=... passed by the local system tray, then strip from URL.
+    const m = window.location.hash.match(/token=([a-fA-F0-9]{32,})/);
+    if (m) {
+      token = m[1];
+      try { sessionStorage.setItem('pb_api_token', token); } catch {}
+      if (window.history?.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } else {
+      try { token = sessionStorage.getItem('pb_api_token') || ''; } catch {}
     }
+
+    const healthRes = await fetch('/api/v1/health').then((r) => r.json()).catch(() => ({}));
+    if (healthRes.auth_required && !token) {
+      const entered = window.prompt('请输入本地 API Token（位于 %APPDATA%\\ProcBridge\\api.token）：') || '';
+      token = entered.trim();
+      if (token) {
+        try { sessionStorage.setItem('pb_api_token', token); } catch {}
+      }
+    }
+    $('api-token-preview').textContent = token ? `${token.slice(0, 8)}...${token.slice(-8)}` : '(回环免认证或未设置)';
     await refreshAll();
     connectSSE();
   }

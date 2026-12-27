@@ -32,6 +32,7 @@ type NATEntry struct {
 	UpstreamID  string
 	SniffDomain bool
 	CreatedAt   time.Time
+	ExpiresAt   time.Time
 }
 
 type ConnectionSnapshot struct {
@@ -210,6 +211,16 @@ func (r *TCPRelay) DeleteNAT(srcPort uint16) {
 	r.mu.Unlock()
 }
 
+// ExpireNAT marks a NAT entry to expire after a short grace period so trailing FIN/ACK packets reverse-NAT cleanly.
+func (r *TCPRelay) ExpireNAT(srcPort uint16, grace time.Duration) {
+	r.mu.Lock()
+	if e, ok := r.nat[srcPort]; ok {
+		e.ExpiresAt = time.Now().Add(grace)
+		r.nat[srcPort] = e
+	}
+	r.mu.Unlock()
+}
+
 func (r *TCPRelay) Totals() (activeCount int, bytesUp, bytesDown int64) {
 	r.connMu.RLock()
 	activeCount = len(r.active)
@@ -262,7 +273,7 @@ func (r *TCPRelay) handleConn(clientConn net.Conn) {
 	if !found {
 		return
 	}
-	defer r.DeleteNAT(srcPort)
+	defer r.ExpireNAT(srcPort, 15*time.Second)
 
 	targetHost := entry.OrigDstIP.String()
 	sniffedBy := ""
@@ -391,10 +402,11 @@ func (r *TCPRelay) gcLoop() {
 		case <-r.stopCh:
 			return
 		case <-ticker.C:
-			cutoff := time.Now().Add(-natEntryTTL)
+			now := time.Now()
+			cutoff := now.Add(-natEntryTTL)
 			r.mu.Lock()
 			for k, v := range r.nat {
-				if v.CreatedAt.Before(cutoff) {
+				if (!v.ExpiresAt.IsZero() && now.After(v.ExpiresAt)) || v.CreatedAt.Before(cutoff) {
 					delete(r.nat, k)
 				}
 			}

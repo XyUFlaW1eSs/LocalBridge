@@ -190,12 +190,17 @@ func (w *winDivertDriver) Stop() error {
 	w.stopOnce.Do(func() {
 		close(w.stopCh)
 		if w.handle != 0 && w.handle != windows.InvalidHandle {
+			// Unblock WinDivertRecv first, wait for packetLoop to exit, then synchronize with sendPacket before Close.
 			_, _, _ = w.procShutdown.Call(uintptr(w.handle), winDivertShutdownBoth)
-			_, _, _ = w.procClose.Call(uintptr(w.handle))
-			w.handle = 0
 		}
 	})
 	w.wg.Wait()
+	w.sendMu.Lock()
+	if w.handle != 0 && w.handle != windows.InvalidHandle {
+		_, _, _ = w.procClose.Call(uintptr(w.handle))
+		w.handle = 0
+	}
+	w.sendMu.Unlock()
 	return nil
 }
 
@@ -308,12 +313,10 @@ func (w *winDivertDriver) packetLoop() {
 			srcPort := binary.BigEndian.Uint16(pkt[ihl : ihl+2])
 			dstPort := binary.BigEndian.Uint16(pkt[ihl+2 : ihl+4])
 
-			// Reverse NAT for packets returning from our local TCP relay
+			// Reverse NAT for outbound packets returning from our local TCP relay (src=origSrc:relayPort -> dst=origDst:clientPort)
 			if srcPort == relayPort {
 				if entry, ok := w.tcpRelay.LookupNAT(dstPort); ok {
-					origDst := entry.OrigDstIP.As4()
-					copy(pkt[12:16], origDst[:])
-					binary.BigEndian.PutUint16(pkt[ihl:ihl+2], entry.OrigDstPort)
+					applyReverseTCPNAT(pkt, ihl, entry.OrigSrcIP, entry.OrigDstIP, entry.OrigDstPort)
 					addr.setOutbound(false)
 					w.calcChecksums(pkt, &addr)
 					w.sendPacket(pkt, &addr)
@@ -329,13 +332,17 @@ func (w *winDivertDriver) packetLoop() {
 			}
 
 			// Fast-path existing NAT connection
-			if _, exists := w.tcpRelay.LookupNAT(srcPort); exists {
-				// Same-interface NAT: rewrite dstIP -> srcIP, dstPort -> relayPort, flip to Inbound
-				origSrc := srcIP.As4()
-				copy(pkt[16:20], origSrc[:])
-				binary.BigEndian.PutUint16(pkt[ihl+2:ihl+4], relayPort)
+			if entry, exists := w.tcpRelay.LookupNAT(srcPort); exists {
+				applyForwardTCPNAT(pkt, ihl, entry.OrigSrcIP, entry.OrigDstIP, relayPort)
 				addr.setOutbound(false)
 				w.calcChecksums(pkt, &addr)
+				w.sendPacket(pkt, &addr)
+				continue
+			}
+
+			// Only create new TCP NAT sessions on outbound SYN (SYN=1, ACK=0) to avoid corrupting pre-existing connections.
+			if !isTCPSYNOnly(pkt, ihl) {
+				w.bypassedCount.Add(1)
 				w.sendPacket(pkt, &addr)
 				continue
 			}
@@ -367,9 +374,7 @@ func (w *winDivertDriver) packetLoop() {
 					UpstreamID:  dec.UpstreamID,
 					SniffDomain: dec.SniffDomain,
 				})
-				origSrc := srcIP.As4()
-				copy(pkt[16:20], origSrc[:])
-				binary.BigEndian.PutUint16(pkt[ihl+2:ihl+4], relayPort)
+				applyForwardTCPNAT(pkt, ihl, srcIP, dstIP, relayPort)
 				addr.setOutbound(false)
 				w.calcChecksums(pkt, &addr)
 				w.sendPacket(pkt, &addr)
@@ -452,9 +457,9 @@ func (w *winDivertDriver) shouldDropIPv6(pkt []byte, matcher *Matcher, cfg confi
 	var pid uint32
 	var procName, procPath string
 	if nextHdr == 6 {
-		pid, procName, procPath = w.resolver.LookupTCP(netip.Addr{}, srcPort)
+		pid, procName, procPath = w.resolver.LookupTCP6(srcPort)
 	} else {
-		pid, procName, procPath = w.resolver.LookupUDP(netip.Addr{}, srcPort)
+		pid, procName, procPath = w.resolver.LookupUDP6(srcPort)
 	}
 	if pid == 0 {
 		return false

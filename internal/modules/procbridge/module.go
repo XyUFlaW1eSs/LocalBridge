@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -68,6 +69,16 @@ func New(opts Options, logger *slog.Logger) *Module {
 				dir := m.cfg.DataDirName
 				m.mu.RUnlock()
 				return dir
+			},
+			func() string {
+				m.mu.RLock()
+				rt := m.cfg.RuntimeDir
+				exe := m.executable
+				m.mu.RUnlock()
+				if bin := resolveSidecarBinary(rt, exe); bin != "" {
+					return filepath.Dir(bin)
+				}
+				return rt
 			},
 		)
 	}
@@ -177,7 +188,7 @@ func (m *Module) ensureSidecarRunning(ctx context.Context, elevate bool) error {
 	if bin == "" {
 		return fmt.Errorf("procbridge sidecar binary not installed")
 	}
-	if err := launchSidecarBinary(bin, cfg.APIPort, elevate); err != nil {
+	if err := launchSidecarBinary(bin, cfg.APIPort, cfg.DataDirName, elevate); err != nil {
 		return err
 	}
 	m.markManagedRunning()
@@ -351,6 +362,38 @@ func (m *Module) handleElevate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 }
 
+func isValidResourceID(id string) bool {
+	s := strings.TrimSpace(id)
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	if strings.Contains(s, "..") || strings.ContainsAny(s, `/\?&#%`+"\x00") {
+		return false
+	}
+	return true
+}
+
+func sanitizeConfigMap(cfg map[string]any) map[string]any {
+	if cfg == nil {
+		return nil
+	}
+	if eng, ok := cfg["engine"].(map[string]any); ok {
+		if dir, ok := eng["windivert_dir"].(string); ok && dir != "" {
+			eng["windivert_dir"] = plugins.SanitizeDiagnosticText(dir)
+		}
+	}
+	if ups, ok := cfg["upstreams"].([]any); ok {
+		for _, item := range ups {
+			if u, ok := item.(map[string]any); ok {
+				if p, exists := u["password"].(string); exists && p != "" {
+					u["password"] = "********"
+				}
+			}
+		}
+	}
+	return cfg
+}
+
 func (m *Module) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
 		return
@@ -360,7 +403,7 @@ func (m *Module) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, plugins.SanitizeDiagnosticText(err.Error()), r)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"config": cfg})
+	writeJSON(w, http.StatusOK, map[string]any{"config": sanitizeConfigMap(cfg)})
 }
 
 func (m *Module) handlePutConfig(w http.ResponseWriter, r *http.Request) {
@@ -376,6 +419,12 @@ func (m *Module) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusBadRequest, plugins.SanitizeDiagnosticText(err.Error()), r)
 		return
+	}
+	if warn, ok := res["autostart_warning"].(string); ok && warn != "" {
+		res["autostart_warning"] = plugins.SanitizeDiagnosticText(warn)
+	}
+	if cfgMap, ok := res["config"].(map[string]any); ok {
+		res["config"] = sanitizeConfigMap(cfgMap)
 	}
 	writeJSON(w, http.StatusOK, res)
 }
@@ -420,6 +469,10 @@ func (m *Module) handleUpdateRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !isValidResourceID(id) {
+		writeError(w, http.StatusBadRequest, "invalid rule id", r)
+		return
+	}
 	var rule Rule
 	if err := decodeJSON(w, r, &rule); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid rule payload", r)
@@ -441,6 +494,10 @@ func (m *Module) handleDeleteRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !isValidResourceID(id) {
+		writeError(w, http.StatusBadRequest, "invalid rule id", r)
+		return
+	}
 	rules, err := m.client.DeleteRule(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, plugins.SanitizeDiagnosticText(err.Error()), r)
@@ -492,6 +549,10 @@ func (m *Module) handleUpdateUpstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !isValidResourceID(id) {
+		writeError(w, http.StatusBadRequest, "invalid upstream id", r)
+		return
+	}
 	var up Upstream
 	if err := decodeJSON(w, r, &up); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid upstream payload", r)
@@ -513,6 +574,10 @@ func (m *Module) handleDeleteUpstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !isValidResourceID(id) {
+		writeError(w, http.StatusBadRequest, "invalid upstream id", r)
+		return
+	}
 	ups, err := m.client.DeleteUpstream(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, plugins.SanitizeDiagnosticText(err.Error()), r)
@@ -529,6 +594,10 @@ func (m *Module) handleTestUpstream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if !isValidResourceID(id) {
+		writeError(w, http.StatusBadRequest, "invalid upstream id", r)
+		return
+	}
 	res, err := m.client.TestUpstream(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, plugins.SanitizeDiagnosticText(err.Error()), r)

@@ -63,10 +63,15 @@ func resolveSidecarBinary(runtimeDir, hostExecutable string) string {
 	return ""
 }
 
-func launchSidecarBinary(binPath string, apiPort int, elevate bool) error {
+func launchSidecarBinary(binPath string, apiPort int, dataDirName string, elevate bool) error {
 	args := []string{
 		"-headless",
 		"-listen", fmt.Sprintf("127.0.0.1:%d", apiPort),
+	}
+	if name := strings.TrimSpace(dataDirName); name != "" && name != "ProcBridge" {
+		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+			args = append(args, "-data-dir", filepath.Join(cfgDir, name))
+		}
 	}
 	if elevate {
 		args = append(args, "-auto-start-engine")

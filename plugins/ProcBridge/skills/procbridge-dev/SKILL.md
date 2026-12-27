@@ -23,7 +23,7 @@ description: >-
 
 ## 常用命令
 
-在 `E:\Projects\LocalBridge\plugins\ProcBridge` 目录执行：
+在 `plugins/ProcBridge` 目录执行：
 
 ```powershell
 # 单元测试 + go vet + gofmt

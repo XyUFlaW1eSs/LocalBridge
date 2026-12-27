@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,13 +152,15 @@ type SidecarClient interface {
 type HTTPClient struct {
 	baseURLFn     func() string
 	dataDirNameFn func() string
+	runtimeDirFn  func() string
 	httpClient    *http.Client
 }
 
-func NewHTTPClient(baseURLFn, dataDirNameFn func() string) *HTTPClient {
+func NewHTTPClient(baseURLFn, dataDirNameFn, runtimeDirFn func() string) *HTTPClient {
 	return &HTTPClient{
 		baseURLFn:     baseURLFn,
 		dataDirNameFn: dataDirNameFn,
+		runtimeDirFn:  runtimeDirFn,
 		httpClient: &http.Client{
 			Timeout: 6 * time.Second,
 		},
@@ -165,6 +168,19 @@ func NewHTTPClient(baseURLFn, dataDirNameFn func() string) *HTTPClient {
 }
 
 func (c *HTTPClient) readToken() string {
+	// 1. Check portable mode (<runtimeDir>/data/api.token) if portable.flag exists next to sidecar binary.
+	if c.runtimeDirFn != nil {
+		if rtDir := strings.TrimSpace(c.runtimeDirFn()); rtDir != "" {
+			if _, err := os.Stat(filepath.Join(rtDir, "portable.flag")); err == nil {
+				if raw, err := os.ReadFile(filepath.Join(rtDir, "data", "api.token")); err == nil {
+					if tok := strings.TrimSpace(string(raw)); tok != "" {
+						return tok
+					}
+				}
+			}
+		}
+	}
+	// 2. Default user-level data directory (%APPDATA%\<DataDirName>\api.token).
 	dirName := "ProcBridge"
 	if c.dataDirNameFn != nil {
 		if v := strings.TrimSpace(c.dataDirNameFn()); v != "" {
@@ -300,7 +316,7 @@ func (c *HTTPClient) UpdateRule(ctx context.Context, id string, r Rule) ([]Rule,
 	var out struct {
 		Rules []Rule `json:"rules"`
 	}
-	err := c.doJSON(ctx, http.MethodPut, "/api/v1/rules/"+id, r, &out, true)
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/rules/"+url.PathEscape(id), r, &out, true)
 	if out.Rules == nil {
 		out.Rules = []Rule{}
 	}
@@ -311,7 +327,7 @@ func (c *HTTPClient) DeleteRule(ctx context.Context, id string) ([]Rule, error) 
 	var out struct {
 		Rules []Rule `json:"rules"`
 	}
-	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/rules/"+id, nil, &out, true)
+	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/rules/"+url.PathEscape(id), nil, &out, true)
 	if out.Rules == nil {
 		out.Rules = []Rule{}
 	}
@@ -344,7 +360,7 @@ func (c *HTTPClient) UpdateUpstream(ctx context.Context, id string, u Upstream) 
 	var out struct {
 		Upstreams []Upstream `json:"upstreams"`
 	}
-	err := c.doJSON(ctx, http.MethodPut, "/api/v1/upstreams/"+id, u, &out, true)
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/upstreams/"+url.PathEscape(id), u, &out, true)
 	if out.Upstreams == nil {
 		out.Upstreams = []Upstream{}
 	}
@@ -355,7 +371,7 @@ func (c *HTTPClient) DeleteUpstream(ctx context.Context, id string) ([]Upstream,
 	var out struct {
 		Upstreams []Upstream `json:"upstreams"`
 	}
-	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/upstreams/"+id, nil, &out, true)
+	err := c.doJSON(ctx, http.MethodDelete, "/api/v1/upstreams/"+url.PathEscape(id), nil, &out, true)
 	if out.Upstreams == nil {
 		out.Upstreams = []Upstream{}
 	}
@@ -364,7 +380,7 @@ func (c *HTTPClient) DeleteUpstream(ctx context.Context, id string) ([]Upstream,
 
 func (c *HTTPClient) TestUpstream(ctx context.Context, id string) (UpstreamTestResult, error) {
 	var out UpstreamTestResult
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/upstreams/"+id+"/test", nil, &out, true)
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/upstreams/"+url.PathEscape(id)+"/test", nil, &out, true)
 	return out, err
 }
 

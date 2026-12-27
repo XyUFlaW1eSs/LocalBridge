@@ -19,6 +19,8 @@ func NewProcessResolver() *ProcessResolver { return &ProcessResolver{} }
 
 func (p *ProcessResolver) LookupTCP(netip.Addr, uint16) (uint32, string, string) { return 0, "", "" }
 func (p *ProcessResolver) LookupUDP(netip.Addr, uint16) (uint32, string, string) { return 0, "", "" }
+func (p *ProcessResolver) LookupTCP6(uint16) (uint32, string, string)            { return 0, "", "" }
+func (p *ProcessResolver) LookupUDP6(uint16) (uint32, string, string)            { return 0, "", "" }
 func (p *ProcessResolver) LookupPID(uint32) (string, string)                     { return "", "" }
 
 func EnumerateProcesses() ([]ProcessInfo, error) { return []ProcessInfo{}, nil }

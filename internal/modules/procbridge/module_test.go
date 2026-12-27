@@ -220,3 +220,24 @@ func TestProcBridgeLoopbackAuthGate(t *testing.T) {
 		t.Fatalf("expected 201 creating rule on loopback, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestProcBridgeRejectsTraversalIDAndSanitizesConfig(t *testing.T) {
+	client := &fakeSidecarClient{}
+	mod := New(Options{
+		Enabled: true,
+		Config:  DefaultPluginConfig(),
+		Client:  client,
+	}, slog.Default())
+
+	mux := http.NewServeMux()
+	mod.Routes(mux)
+
+	// Encoded traversal ID must be rejected with 400
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/procbridge/rules/..%2Fshutdown", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for traversal rule id, got %d", rec.Code)
+	}
+}

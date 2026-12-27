@@ -8,7 +8,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -111,7 +113,6 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/v1/processes", s.requireAuth(s.handleListProcesses))
 	s.mux.HandleFunc("GET /api/v1/connections", s.requireAuth(s.handleListConnections))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleEvents))
-	s.mux.HandleFunc("GET /api/v1/token", s.requireLoopbackOnly(s.handleLocalTokenBootstrap))
 	s.mux.HandleFunc("POST /api/v1/token/rotate", s.requireAuth(s.handleRotateToken))
 
 	if s.uiHandler != nil {
@@ -128,29 +129,35 @@ func isLoopback(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func (s *Server) requireLoopbackOnly(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !isLoopback(r.RemoteAddr) {
-			writeErr(w, http.StatusForbidden, "loopback access only")
-			return
-		}
-		// Block cross-origin browser reads of the local bootstrap token.
-		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !strings.HasPrefix(origin, "http://127.0.0.1") && !strings.HasPrefix(origin, "http://localhost") {
-			writeErr(w, http.StatusForbidden, "cross-origin forbidden")
-			return
-		}
-		if secSite := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); secSite != "" && secSite != "same-origin" && secSite != "none" {
-			writeErr(w, http.StatusForbidden, "cross-site fetch forbidden")
-			return
-		}
-		next(w, r)
+func isAllowedLoopbackOrigin(rawOrigin string) bool {
+	if strings.TrimSpace(rawOrigin) == "" {
+		return true
 	}
+	u, err := url.Parse(rawOrigin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
+var pathSanitizeRe = regexp.MustCompile(`(?i)([a-z]:\\[^\s"']+|\\\\[^\s"']+|/(?:Users|home|var|etc|tmp)/[^\s"']+)`)
+
+func sanitizeErrText(s string) string {
+	return pathSanitizeRe.ReplaceAllString(strings.TrimSpace(s), "<local-path>")
 }
 
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !isLoopback(r.RemoteAddr) {
 			writeErr(w, http.StatusForbidden, "loopback access only")
+			return
+		}
+		if !isAllowedLoopbackOrigin(r.Header.Get("Origin")) {
+			writeErr(w, http.StatusForbidden, "cross-origin forbidden")
 			return
 		}
 		cfg := s.store.Get()
@@ -198,13 +205,6 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleLocalTokenBootstrap(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"token":         s.currentToken(),
-		"auth_required": !s.store.Get().API.DisableAuthOnLoopback,
-	})
-}
-
 func (s *Server) handleRotateToken(w http.ResponseWriter, r *http.Request) {
 	tok, err := RotateToken(s.tokenPath)
 	if err != nil {
@@ -227,7 +227,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEngineStart(w http.ResponseWriter, r *http.Request) {
 	if err := s.engine.Start(r.Context()); err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
+		writeErr(w, http.StatusConflict, sanitizeErrText(err.Error()))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": s.engine.Status()})
@@ -235,7 +235,7 @@ func (s *Server) handleEngineStart(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEngineStop(w http.ResponseWriter, r *http.Request) {
 	if err := s.engine.Stop(); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, sanitizeErrText(err.Error()))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": s.engine.Status()})
@@ -243,7 +243,7 @@ func (s *Server) handleEngineStop(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleEngineReload(w http.ResponseWriter, r *http.Request) {
 	if err := s.engine.Reload(s.store.Get()); err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, sanitizeErrText(err.Error()))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": s.engine.Status()})
@@ -259,7 +259,7 @@ func (s *Server) handleElevate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.onElevate(); err != nil {
-		writeErr(w, http.StatusConflict, err.Error())
+		writeErr(w, http.StatusConflict, sanitizeErrText(err.Error()))
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"elevated": false, "relaunching": true})
@@ -284,8 +284,10 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prev := s.store.Get()
+	// Security invariant: never allow HTTP API callers to redirect DLL loading to an arbitrary WinDivertDir.
+	next.Engine.WinDivertDir = prev.Engine.WinDivertDir
 	if err := s.store.Save(next); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeErr(w, http.StatusBadRequest, sanitizeErrText(err.Error()))
 		return
 	}
 	saved := s.store.Get()
@@ -296,7 +298,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if prev.AutoStart != saved.AutoStart || prev.Brand.AutostartKey != saved.Brand.AutostartKey || prev.Engine.AutoStartEngine != saved.Engine.AutoStartEngine {
 		if exe, err := os.Executable(); err == nil {
 			if err := autostart.Sync(saved.Brand.AutostartKey, exe, s.dataDir, saved.AutoStart, saved.Engine.AutoStartEngine); err != nil {
-				autoStartWarn = err.Error()
+				autoStartWarn = sanitizeErrText(err.Error())
 			}
 		}
 	}
@@ -507,10 +509,14 @@ func (s *Server) handleTestUpstream(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListProcesses(w http.ResponseWriter, r *http.Request) {
 	procs, err := s.engine.ListProcesses()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		writeErr(w, http.StatusInternalServerError, sanitizeErrText(err.Error()))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"processes": procs})
+	sanitized := make([]engine.ProcessInfo, 0, len(procs))
+	for _, p := range procs {
+		sanitized = append(sanitized, engine.ProcessInfo{PID: p.PID, Name: p.Name})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"processes": sanitized})
 }
 
 func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {

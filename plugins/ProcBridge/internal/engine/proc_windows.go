@@ -20,6 +20,7 @@ import (
 
 const (
 	afInet              = 2
+	afInet6             = 23
 	tcpTableOwnerPIDAll = 5
 	udpTableOwnerPID    = 1
 	pidCacheTTL         = 5 * time.Second
@@ -48,19 +49,25 @@ type cachedProc struct {
 }
 
 type ProcessResolver struct {
-	mu          sync.RWMutex
-	pidCache    map[uint32]cachedProc
-	tcpPortPID  map[uint16]uint32
-	udpPortPID  map[uint16]uint32
-	lastTCPSync time.Time
-	lastUDPSync time.Time
+	mu           sync.RWMutex
+	pidCache     map[uint32]cachedProc
+	tcpPortPID   map[uint16]uint32
+	udpPortPID   map[uint16]uint32
+	tcp6PortPID  map[uint16]uint32
+	udp6PortPID  map[uint16]uint32
+	lastTCPSync  time.Time
+	lastUDPSync  time.Time
+	lastTCP6Sync time.Time
+	lastUDP6Sync time.Time
 }
 
 func NewProcessResolver() *ProcessResolver {
 	return &ProcessResolver{
-		pidCache:   make(map[uint32]cachedProc, 256),
-		tcpPortPID: make(map[uint16]uint32, 256),
-		udpPortPID: make(map[uint16]uint32, 256),
+		pidCache:    make(map[uint32]cachedProc, 256),
+		tcpPortPID:  make(map[uint16]uint32, 256),
+		udpPortPID:  make(map[uint16]uint32, 256),
+		tcp6PortPID: make(map[uint16]uint32, 128),
+		udp6PortPID: make(map[uint16]uint32, 128),
 	}
 }
 
@@ -86,6 +93,116 @@ func (p *ProcessResolver) LookupUDP(localIP netip.Addr, localPort uint16) (uint3
 	}
 	name, path := p.LookupPID(pid)
 	return pid, name, path
+}
+
+func (p *ProcessResolver) LookupTCP6(localPort uint16) (uint32, string, string) {
+	p.mu.RLock()
+	pid := p.tcp6PortPID[localPort]
+	stale := time.Since(p.lastTCP6Sync) > tableRefreshMinGap
+	p.mu.RUnlock()
+	if pid == 0 || stale {
+		p.refreshTCP6Table()
+		p.mu.RLock()
+		pid = p.tcp6PortPID[localPort]
+		p.mu.RUnlock()
+	}
+	if pid == 0 {
+		return 0, "", ""
+	}
+	name, path := p.LookupPID(pid)
+	return pid, name, path
+}
+
+func (p *ProcessResolver) LookupUDP6(localPort uint16) (uint32, string, string) {
+	p.mu.RLock()
+	pid := p.udp6PortPID[localPort]
+	stale := time.Since(p.lastUDP6Sync) > tableRefreshMinGap
+	p.mu.RUnlock()
+	if pid == 0 || stale {
+		p.refreshUDP6Table()
+		p.mu.RLock()
+		pid = p.udp6PortPID[localPort]
+		p.mu.RUnlock()
+	}
+	if pid == 0 {
+		return 0, "", ""
+	}
+	name, path := p.LookupPID(pid)
+	return pid, name, path
+}
+
+func (p *ProcessResolver) refreshTCP6Table() {
+	var size uint32
+	_, _, _ = procGetExtendedTcpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, afInet6, tcpTableOwnerPIDAll, 0)
+	if size == 0 {
+		return
+	}
+	buf := make([]byte, size+1024)
+	size = uint32(len(buf))
+	r, _, _ := procGetExtendedTcpTable.Call(
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+		0, afInet6, tcpTableOwnerPIDAll, 0,
+	)
+	if r != 0 || len(buf) < 4 {
+		return
+	}
+	num := int(binary.LittleEndian.Uint32(buf[0:4]))
+	const rowSize = 56
+	m := make(map[uint16]uint32, num)
+	for i := 0; i < num; i++ {
+		off := 4 + i*rowSize
+		if off+rowSize > len(buf) {
+			break
+		}
+		portRaw := uint16(binary.LittleEndian.Uint32(buf[off+20 : off+24]))
+		localPort := (portRaw<<8)&0xFF00 | (portRaw>>8)&0x00FF
+		pid := binary.LittleEndian.Uint32(buf[off+52 : off+56])
+		if localPort != 0 && pid != 0 {
+			m[localPort] = pid
+		}
+	}
+	p.mu.Lock()
+	p.tcp6PortPID = m
+	p.lastTCP6Sync = time.Now()
+	p.mu.Unlock()
+}
+
+func (p *ProcessResolver) refreshUDP6Table() {
+	var size uint32
+	_, _, _ = procGetExtendedUdpTable.Call(0, uintptr(unsafe.Pointer(&size)), 0, afInet6, udpTableOwnerPID, 0)
+	if size == 0 {
+		return
+	}
+	buf := make([]byte, size+1024)
+	size = uint32(len(buf))
+	r, _, _ := procGetExtendedUdpTable.Call(
+		uintptr(unsafe.Pointer(&buf[0])),
+		uintptr(unsafe.Pointer(&size)),
+		0, afInet6, udpTableOwnerPID, 0,
+	)
+	if r != 0 || len(buf) < 4 {
+		return
+	}
+	num := int(binary.LittleEndian.Uint32(buf[0:4]))
+	const rowSize = 28
+	m := make(map[uint16]uint32, num)
+	for i := 0; i < num; i++ {
+		off := 4 + i*rowSize
+		if off+rowSize > len(buf) {
+			break
+		}
+		portRaw := uint16(binary.LittleEndian.Uint32(buf[off+20 : off+24]))
+		localPort := (portRaw<<8)&0xFF00 | (portRaw>>8)&0x00FF
+		pid := binary.LittleEndian.Uint32(buf[off+24 : off+28])
+		if localPort != 0 && pid != 0 {
+			m[localPort] = pid
+		}
+	}
+	p.mu.Lock()
+	p.udp6PortPID = m
+	p.lastUDP6Sync = time.Now()
+	p.mu.Unlock()
 }
 
 func (p *ProcessResolver) findTCPPID(localPort uint16, force bool) uint32 {

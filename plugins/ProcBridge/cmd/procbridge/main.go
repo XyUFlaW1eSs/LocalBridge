@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -74,12 +75,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Merge external brand overrides cleanly into stored config if user changed brand.json
+	// Merge external brand.json overrides cleanly into stored config whenever an external override exists.
 	cfg := store.Get()
-	if *flagBrand != "" {
-		cfg.Brand = brand.Merge(cfg.Brand, loadedBrand)
-		_ = store.Save(cfg)
-		cfg = store.Get()
+	hasExternalBrand := *flagBrand != ""
+	for _, cand := range []string{filepath.Join(exeDir, "brand.json"), filepath.Join(dataDir, "brand.json")} {
+		if _, statErr := os.Stat(cand); statErr == nil {
+			hasExternalBrand = true
+			break
+		}
+	}
+	if hasExternalBrand {
+		merged := brand.Merge(cfg.Brand, loadedBrand)
+		if merged != cfg.Brand {
+			cfg.Brand = merged
+			_ = store.Save(cfg)
+			cfg = store.Get()
+		}
 	}
 
 	if *flagSelfTest {
@@ -144,7 +155,7 @@ func main() {
 				return err
 			}
 			go func() {
-				time.Sleep(300 * time.Millisecond)
+				time.Sleep(50 * time.Millisecond)
 				triggerShutdown()
 			}()
 			return nil
@@ -157,9 +168,15 @@ func main() {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	ln, err := listenWithRetry(listenAddr, 5*time.Second)
+	if err != nil {
+		logger.Error("failed to bind api listener", "addr", listenAddr, "err", err)
+		os.Exit(1)
+	}
+
 	go func() {
 		logger.Info("api server listening", "brand", cfg.Brand.AppName, "addr", listenAddr)
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 			logger.Error("http server error", "err", err)
 			cancel()
 		}
@@ -173,7 +190,7 @@ func main() {
 
 	useTray := !*flagHeadless && !*flagNoTray
 	if useTray {
-		consoleURL := "http://" + listenAddr + "/"
+		consoleURL := "http://" + listenAddr + "/#token=" + tok
 		trayReady := make(chan *tray.Controller, 1)
 		go tray.Run(tray.Callbacks{
 			Tooltip:    cfg.Brand.DisplayNameZH,
@@ -202,4 +219,22 @@ func main() {
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutCancel()
 	_ = httpServer.Shutdown(shutCtx)
+}
+
+// listenWithRetry retries binding listenAddr for up to maxWait so an elevated relaunch
+// cleanly takes over the loopback port while the non-elevated instance shuts down.
+func listenWithRetry(addr string, maxWait time.Duration) (net.Listener, error) {
+	deadline := time.Now().Add(maxWait)
+	var lastErr error
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			return ln, nil
+		}
+		lastErr = err
+		if time.Now().After(deadline) {
+			return nil, lastErr
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

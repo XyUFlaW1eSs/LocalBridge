@@ -162,3 +162,29 @@ func TestAPIRulesAndUpstreamsCRUDAndShutdown(t *testing.T) {
 		t.Fatal("expected OnShutdown callback to be invoked")
 	}
 }
+
+func TestAPISecurityNoUnauthenticatedTokenLeakAndNoWinDivertDirOverride(t *testing.T) {
+	srv, store, tok, _ := newTestServer(t)
+
+	// Unauthenticated GET /api/v1/token must NOT leak the Bearer token
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/token", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code == http.StatusOK && bytes.Contains(rec.Body.Bytes(), []byte(tok)) {
+		t.Fatalf("unauthenticated /api/v1/token leaked Bearer token!")
+	}
+
+	// PUT /api/v1/config must NOT allow overwriting engine.windivert_dir via HTTP API (prevents DLL hijack LPE)
+	cfg := store.Get()
+	cfg.Engine.WinDivertDir = `C:\Users\attacker\evil`
+	body, _ := json.Marshal(cfg)
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/config", bytes.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if store.Get().Engine.WinDivertDir == `C:\Users\attacker\evil` {
+		t.Fatal("HTTP API must not allow setting arbitrary engine.windivert_dir")
+	}
+}
