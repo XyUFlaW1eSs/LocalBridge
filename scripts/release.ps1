@@ -4,6 +4,7 @@ param(
     [string]$AirDropPluginZip = "",
     [string]$AirDropRuntimeVersion = "",
     [string]$AppleIDOverrideDir = "",
+    [string]$ProcBridgePluginZip = "",
     [string]$ReleaseBaseUrl = "",
     [switch]$LiteOnly
 )
@@ -366,6 +367,47 @@ if ($buildFullAndManifest) {
     New-Item -ItemType Directory -Path $airdropDest -Force | Out-Null
     Expand-ZipSafely -ZipPath $pluginAssetPath -DestDir $airdropDest
 
+    # Optional ProcBridge plugin archive bundling (auto-discovered in dist/ if not explicitly passed)
+    $pbZipPath = Resolve-EnvFallback -ExplicitValue $ProcBridgePluginZip -EnvNames @("LOCALBRIDGE_PROCBRIDGE_PLUGIN_ZIP", "PROCBRIDGE_PLUGIN_ZIP")
+    if ([string]::IsNullOrWhiteSpace($pbZipPath) -and (Test-Path -LiteralPath $distRoot -PathType Container)) {
+        $discoveredPB = Get-ChildItem -LiteralPath $distRoot -Filter "localbridge-plugin-procbridge-*-win-x64.zip" -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
+        if ($null -ne $discoveredPB) {
+            $pbZipPath = $discoveredPB.FullName
+            Write-Host "Auto-discovered ProcBridge plugin archive: $pbZipPath"
+        }
+    }
+    $pbManifestEntry = $null
+    if (-not [string]::IsNullOrWhiteSpace($pbZipPath) -and (Test-Path -LiteralPath $pbZipPath -PathType Leaf)) {
+        $pbItem = Get-Item -LiteralPath $pbZipPath
+        $pbDest = Join-Path $fullRoot "plugins\procbridge"
+        New-Item -ItemType Directory -Path $pbDest -Force | Out-Null
+        Expand-ZipSafely -ZipPath $pbItem.FullName -DestDir $pbDest
+        $pbHash = (Get-FileHash -LiteralPath $pbItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $pbVer = $Version
+        if ($pbItem.Name -match '^localbridge-plugin-procbridge-(.+)-win-x64\.zip$') {
+            $pbVer = $Matches[1]
+        }
+        $pbManifestEntry = [ordered]@{
+            id              = "procbridge"
+            name            = "ProcBridge"
+            display_name    = "ProcBridge"
+            category        = "network"
+            description     = "Lightweight Windows per-process transparent proxy (WinDivert + Fake-IP DNS + SNI) for Clash without TUN mode."
+            runtime_kind    = "sidecar_binary"
+            version         = $pbVer
+            min_app_version = "0.3.0"
+            asset_name      = $pbItem.Name
+            download_url    = "$effectiveReleaseBaseUrl/$($pbItem.Name)"
+            size_bytes      = [int64]$pbItem.Length
+            sha256          = $pbHash
+            upstream_source = "https://github.com/basil00/WinDivert/releases"
+            license         = "MIT / LGPL-3.0 (WinDivert Sidecar)"
+            tags            = @("proxy", "process", "clash", "windivert")
+        }
+    }
+
     $pluginNotices = Join-Path $airdropDest "THIRD_PARTY_NOTICES.md"
     if (-not (Test-Path -LiteralPath $pluginNotices -PathType Leaf)) {
         throw "AirDrop plugin archive is missing THIRD_PARTY_NOTICES.md."
@@ -444,6 +486,9 @@ if ($buildFullAndManifest) {
                 tags            = @("apple", "awdl", "airdrop")
             }
         }
+    }
+    if ($null -ne $pbManifestEntry) {
+        $manifestObj.plugins["procbridge"] = $pbManifestEntry
     }
     $manifestJson = $manifestObj | ConvertTo-Json -Depth 6
     [System.IO.File]::WriteAllText($manifestPath, $manifestJson, (New-Object System.Text.UTF8Encoding $false))

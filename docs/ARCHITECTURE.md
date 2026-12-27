@@ -70,6 +70,8 @@ Win32/Pipe  │            │ WebView2 /
 | `internal/modules/files` | 分享/接收会话持久化、`QuickDigest` 与读锁快路径、流式分片接收（`UploadStream` + 64 KiB `sync.Pool` + 分上传锁与增量哈希）、能力 URL 与自包含 Liquid Glass 移动端页面、路径安全检查、HTTP Range 下载及离线 QR PNG |
 | `internal/modules/plugins` | 扩展市场与插件管理中心：`Store`（内建注册、`data/plugins.json` 原子 `0600` 持久化、多维度排序、拖拽排序、启停事务钩子回滚、声明式 `ConfigSchema` 与 `MarketSettings`）、`RuntimeManager` 契约与通用 `GenericSidecarRuntimeManager`、`plugins-manifest.json` 解析、HTTPS+镜像前缀校验、流式 SHA-256 下载与 Zip-Slip/符号链接安全解压 |
 | `internal/modules/airdrop` | Apple AirDrop Sidecar 模块：Windows `\\.\pipe\nekodrop` JSON-lines 控制客户端、运行时自动发现、三层网卡 OEM 驱动强制还原（管道 `stop` / `--give-back` / `restore.ps1`）、`RuntimeManager`（就地部署 `<exeDir>/plugins/airdrop`、在线下载/本地导入、UAC 提权安装/修复/卸载、独立版服务保护与 `nekodrop.exe` 冲突探测）、SSE 实时推送与安全接收路径校验 |
+| `internal/modules/procbridge` | ProcBridge 进程级透明代理 Sidecar 模块：通过可注入客户端对接独立 `procbridge.exe` 本地回环 HTTP API（支持按需 `ShellExecuteExW` 提权启动与 `POST /api/v1/shutdown` 优雅回收）、挂载 `GenericSidecarRuntimeManager`（`<exeDir>/plugins/procbridge`），面向前端提供规则/上游/进程选择/实时连接接口 |
+| `plugins/ProcBridge` | 独立可运行、命名配置解耦的纯 Go (`CGO_ENABLED=0`) Windows 进程透明代理软件（WHQL 签名 WinDivert 2.2 + 按进程 Fake-IP DNS `198.19.0.0/16` + TLS SNI/HTTP Host 嗅探 + SOCKS5 TCP/UDP + 独立 Liquid Glass 控制台与打包脚本） |
 | `internal/modules/settings` | 非敏感 GUI/原生设置（含 `tray_memory_mode`）的原子 JSON 持久化、损坏备份恢复与事务性变更监听通知 |
 | `internal/modules/device` | 设备身份、显式配对、版本化对端注册表（v4 DPAPI 密文）、Token 轮换、聚合能力注入（`SetCapabilities`）与可选 UDP 发现 |
 | `internal/modules/sync` | 同步任务只读查询接口（包装出站剪贴板投递）与模块能力自声明 |

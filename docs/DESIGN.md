@@ -179,6 +179,11 @@
 | `POST/DELETE /api/v1/airdrop/queue` | 从 CLI/Explorer 暂存或清空待发送文件清单（响应不暴露宿主机绝对路径） | 本机回环或已认证 |
 | `POST /api/v1/airdrop/receive/{id}/decision` | 审批或拒绝待接收 AirDrop 文件（`accept` / `decline`） | 本机回环或已认证 |
 | `POST /api/v1/airdrop/reset` | 立即停止 AirDrop 并强制执行三层网卡 OEM 驱动还原 | 本机回环或已认证 |
+| `GET /api/v1/procbridge/status` | 聚合查询 ProcBridge 侧车在线态、WinDivert 驱动/提权状态、规则、上游与实时连接（路径脱敏、空切片 `[]`） | 本机回环或已认证 |
+| `POST /api/v1/procbridge/sidecar/{start\|stop}` | 按需拉起（支持 `elevate: true` UAC 提权）或通过 `POST /api/v1/shutdown` 优雅关闭 ProcBridge 侧车 | 本机回环或已认证 |
+| `POST /api/v1/procbridge/engine/{start\|stop\|reload\|elevate}` | 启停/热重载 WinDivert 拦截引擎或提权重启侧车 | 本机回环或已认证 |
+| `GET/POST/PUT/DELETE /api/v1/procbridge/{rules\|upstreams}` | 代理管理 ProcBridge 进程规则、上游列表及 `POST .../upstreams/{id}/test` 连通性测速 | 本机回环或已认证 |
+| `GET /api/v1/procbridge/{processes\|connections}` | 获取脱敏本机运行进程列表（仅 PID/进程名）与实时代理连接快照 | 本机回环或已认证 |
 
 ---
 

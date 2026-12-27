@@ -59,6 +59,8 @@ export function App() {
     hasUnsavedSettings: false,
     airdropEnabled: false,
     airdropPendingReceives: 0,
+    procbridgeEnabled: false,
+    procbridgeActiveConns: 0,
   });
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -163,7 +165,9 @@ export function App() {
         next.activeTransfers === prev.activeTransfers &&
         next.hasUnsavedSettings === prev.hasUnsavedSettings &&
         next.airdropEnabled === prev.airdropEnabled &&
-        next.airdropPendingReceives === prev.airdropPendingReceives
+        next.airdropPendingReceives === prev.airdropPendingReceives &&
+        next.procbridgeEnabled === prev.procbridgeEnabled &&
+        next.procbridgeActiveConns === prev.procbridgeActiveConns
       ) {
         return prev;
       }
@@ -173,12 +177,14 @@ export function App() {
 
   const handlePluginsSynced = useCallback((syncedPlugins: PluginItem[]) => {
     const airdropPlugin = syncedPlugins.find((p) => p.id === 'airdrop');
-    const nextEnabled = Boolean(airdropPlugin?.enabled);
+    const pbPlugin = syncedPlugins.find((p) => p.id === 'procbridge');
+    const nextAirDrop = Boolean(airdropPlugin?.enabled);
+    const nextPB = Boolean(pbPlugin?.enabled);
     setBadgeContext((prev) => {
-      if (prev.airdropEnabled === nextEnabled) {
+      if (prev.airdropEnabled === nextAirDrop && prev.procbridgeEnabled === nextPB) {
         return prev;
       }
-      return { ...prev, airdropEnabled: nextEnabled };
+      return { ...prev, airdropEnabled: nextAirDrop, procbridgeEnabled: nextPB };
     });
   }, []);
 
@@ -217,6 +223,7 @@ export function App() {
         }
 
         const airdropPlugin = (pluginsRes.plugins || []).find((p) => p.id === 'airdrop');
+        const pbPlugin = (pluginsRes.plugins || []).find((p) => p.id === 'procbridge');
         const uploads = receivesRes.uploads || [];
         setBadgeContext((prev) => ({
           pendingApprovals: viewSyncedUploadsRef.current
@@ -230,6 +237,8 @@ export function App() {
             : Boolean(settingsRes.has_unsaved_changes),
           airdropEnabled: Boolean(airdropPlugin?.enabled),
           airdropPendingReceives: prev.airdropPendingReceives,
+          procbridgeEnabled: Boolean(pbPlugin?.enabled),
+          procbridgeActiveConns: prev.procbridgeActiveConns,
         }));
         setConnectionState('connected');
       } catch (err) {
