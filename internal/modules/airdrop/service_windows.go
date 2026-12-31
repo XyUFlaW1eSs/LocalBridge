@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,9 @@ import (
 const (
 	windowsServiceName      = "NekoDropService"
 	seeMaskNoCloseProcess   = 0x00000040
+	seeMaskNoZoneChecks     = 0x00800000
+	coinitApartmentThreaded = 0x2
+	coinitDisableOLE1DDE    = 0x4
 	errElevationCancelledID = 1223
 )
 
@@ -30,6 +34,9 @@ var ErrElevationCancelled = errors.New("已取消管理员权限授权")
 var (
 	modShell32          = windows.NewLazySystemDLL("shell32.dll")
 	procShellExecuteExW = modShell32.NewProc("ShellExecuteExW")
+	modOle32            = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitializeEx  = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize  = modOle32.NewProc("CoUninitialize")
 )
 
 type shellExecuteInfoW struct {
@@ -191,6 +198,13 @@ func detectStandaloneNekoDropClient(ctx context.Context) bool {
 	return false
 }
 
+// RunElevatedPowerShellScript executes a local PowerShell script elevated via UAC
+// (with COM STA init and SEE_MASK_NOZONECHECKS). Used as fallback when PrismDockService
+// is not installed or unavailable.
+func RunElevatedPowerShellScript(ctx context.Context, scriptPath string, args []string, errorFile string) error {
+	return runElevatedPowerShellScript(ctx, scriptPath, args, errorFile)
+}
+
 // runElevatedPowerShellScript executes a PowerShell script elevated via UAC (ShellExecuteExW "runas").
 func runElevatedPowerShellScript(ctx context.Context, scriptPath string, args []string, errorFile string) error {
 	if ctx == nil {
@@ -202,6 +216,9 @@ func runElevatedPowerShellScript(ctx context.Context, scriptPath string, args []
 	if errorFile != "" {
 		_ = os.Remove(errorFile)
 	}
+	// Clear Mark-of-the-Web (Zone.Identifier ADS) on the local script best-effort
+	// before invoking elevated PowerShell so Attachment Manager never blocks it.
+	_ = os.Remove(scriptPath + ":Zone.Identifier")
 
 	psExe := "powershell.exe"
 	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
@@ -225,6 +242,13 @@ func runElevatedPowerShellScript(ctx context.Context, scriptPath string, args []
 }
 
 func runElevatedExecutable(ctx context.Context, exePath string, params string, workDir string, errorFile string) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded|coinitDisableOLE1DDE)
+	if int32(hr) == 0 || int32(hr) == 1 {
+		defer procCoUninitialize.Call()
+	}
+
 	verbPtr, err := windows.UTF16PtrFromString("runas")
 	if err != nil {
 		return err
@@ -247,7 +271,7 @@ func runElevatedExecutable(ctx context.Context, exePath string, params string, w
 
 	sei := shellExecuteInfoW{
 		cbSize:       uint32(unsafe.Sizeof(shellExecuteInfoW{})),
-		fMask:        seeMaskNoCloseProcess,
+		fMask:        seeMaskNoCloseProcess | seeMaskNoZoneChecks,
 		lpVerb:       verbPtr,
 		lpFile:       filePtr,
 		lpParameters: paramsPtr,

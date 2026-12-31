@@ -654,10 +654,18 @@ func (m *Module) handleRuntimeDownload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+const runtimeLifecycleWriteTimeout = 5 * time.Minute
+
+func extendWriteDeadline(w http.ResponseWriter, d time.Duration) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(d))
+}
+
 func (m *Module) handleRuntimeImport(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
 		return
 	}
+	extendWriteDeadline(w, runtimeLifecycleWriteTimeout)
 	_, mgr, ok := m.lookupRuntimePlugin(w, r, true)
 	if !ok {
 		return
@@ -756,6 +764,7 @@ func (m *Module) handleRuntimeProvision(w http.ResponseWriter, r *http.Request) 
 	if !m.allow(w, r) {
 		return
 	}
+	extendWriteDeadline(w, runtimeLifecycleWriteTimeout)
 	_, mgr, ok := m.lookupRuntimePlugin(w, r, true)
 	if !ok {
 		return
@@ -779,6 +788,7 @@ func (m *Module) handleRuntimeRepair(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
 		return
 	}
+	extendWriteDeadline(w, runtimeLifecycleWriteTimeout)
 	_, mgr, ok := m.lookupRuntimePlugin(w, r, true)
 	if !ok {
 		return
@@ -797,6 +807,7 @@ func (m *Module) handleRuntimeStartService(w http.ResponseWriter, r *http.Reques
 	if !m.allow(w, r) {
 		return
 	}
+	extendWriteDeadline(w, runtimeLifecycleWriteTimeout)
 	_, mgr, ok := m.lookupRuntimePlugin(w, r, true)
 	if !ok {
 		return
@@ -820,6 +831,7 @@ func (m *Module) handleRuntimeUninstall(w http.ResponseWriter, r *http.Request) 
 	if !m.allow(w, r) {
 		return
 	}
+	extendWriteDeadline(w, runtimeLifecycleWriteTimeout)
 	_, mgr, ok := m.lookupRuntimePlugin(w, r, true)
 	if !ok {
 		return

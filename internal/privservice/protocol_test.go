@@ -72,3 +72,51 @@ func TestValidateControlledServiceAllowlist(t *testing.T) {
 		t.Fatal("expected arbitrary Windows service rejected")
 	}
 }
+
+func TestValidatePluginScriptAndArgs(t *testing.T) {
+	root := t.TempDir()
+	adDir := filepath.Join(root, "plugins", "airdrop")
+	if err := os.MkdirAll(adDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	installScript := filepath.Join(adDir, "install-airdrop.ps1")
+	if err := os.WriteFile(installScript, []byte("# ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	evilScript := filepath.Join(adDir, "evil.ps1")
+	_ = os.WriteFile(evilScript, []byte("# evil"), 0o644)
+
+	got, err := ValidatePluginScript("airdrop", installScript, []string{root})
+	if err != nil || got != installScript {
+		t.Fatalf("expected install-airdrop.ps1 allowed, got %q err=%v", got, err)
+	}
+	if _, err := ValidatePluginScript("airdrop", evilScript, []string{root}); err == nil {
+		t.Fatal("expected non-allowlisted script rejected")
+	}
+	if _, err := ValidatePluginScript("unknown", installScript, []string{root}); err == nil {
+		t.Fatal("expected unknown plugin rejected")
+	}
+	if _, err := ValidatePluginScript("airdrop", `\\server\share\plugins\airdrop\install-airdrop.ps1`, []string{root}); err == nil {
+		t.Fatal("expected UNC script path rejected")
+	}
+
+	outside := filepath.Join(t.TempDir(), "plugins", "airdrop", "install-airdrop.ps1")
+	_ = os.MkdirAll(filepath.Dir(outside), 0o755)
+	_ = os.WriteFile(outside, []byte("# outside"), 0o644)
+	if _, err := ValidatePluginScript("airdrop", outside, []string{root}); err == nil {
+		t.Fatal("expected script outside trusted root rejected")
+	}
+
+	if err := ValidateScriptArgs("airdrop", []string{"-TargetDir", adDir, "-RepairOnly"}); err != nil {
+		t.Fatalf("expected valid repair args accepted: %v", err)
+	}
+	if err := ValidateScriptArgs("airdrop", []string{"-TargetDir", adDir, "-Command", "whoami"}); err == nil {
+		t.Fatal("expected arbitrary flag rejected")
+	}
+	if err := ValidateScriptArgs("airdrop", []string{"-TargetDir", `\\server\share\airdrop`}); err == nil {
+		t.Fatal("expected UNC TargetDir rejected")
+	}
+	if err := ValidateScriptArgs("airdrop", []string{"-TargetDir", root + `\..\airdrop`}); err == nil {
+		t.Fatal("expected traversal TargetDir rejected")
+	}
+}

@@ -1,6 +1,19 @@
 # 更新日志
 
-记录 LocalBridge 的主要版本演进与重要变更。
+记录 PrismDock（原 LocalBridge）的主要版本演进与重要变更。
+
+## [0.5.1] - 2026-12-31
+
+- **统一权限服务（`PrismDockService`）协同与稳定性修复**：
+  - 新增白名单脚本提权动作 `run_script`（严格校验脚本位于受信任 `<allowedRoot>/plugins/...` 目录与允许参数），所有已安装并启用 `PrismDockService` 的扩展插件（含 AirDrop 安装/修复/卸载与 PrismFlow 启停）均优先走 `PrismDockService` 免 UAC 执行；未安装或未启用时自动无缝回退至加固后的 UAC 提权流程。
+  - 修复 Windows Named Pipe 句柄混用 `os.NewFile` 导致 GC Finalizer 在长耗时操作期间误关复用句柄、触发 `read privilege pipe ... I/O operation has been aborted` 的问题。
+  - 修复设置中将 `PrismDockService` 切换为「跟随应用按需启动（`on_demand`）」后，重启 PrismDock 时服务默认 `-startup-mode` 覆盖持久化策略与 Windows SCM 真实 `StartType` 导致界面回弹为「开机自动启动」的问题。
+- **AirDrop 服务修复与插件包切换体验优化**：
+  - 加固所有 UAC `ShellExecuteExW` 回退调用（STA COM 初始化 + `SEE_MASK_NOZONECHECKS` + 清理脚本 Mark-of-the-Web），消除点击修复时弹出的 Windows Security「These files can't be opened」拦截弹窗。
+  - 兼容 `LocalSystem` 环境下空 `MyDocuments` 路径与 `Cert:\LocalMachine\My` 临时驱动签名证书存储，允许平滑迁移历史受管目录（含旧 `localbridge-*` 路径）的 `NekoDropService`，并放宽错误日志文件只读权限以便主程序准确展示失败原因；同步放宽插件运行时同步维护接口的 HTTP 写超时。
+  - 在 AirDrop 等插件处于 `path_mismatch` 状态时同步开放在线重下、本地 ZIP 包切换与卸载入口，统一扩展包来源切换与卸载体验。
+- **品牌展示清理**：
+  - 清理插件详情与状态徽标中残留的 `LocalBridge` 用户可见文案（如 `LocalBridge 修复版` 更新为 `PrismDock 修复版`），同时保持底层协议与历史受管标记向后兼容。
 
 ## [0.5.0] - 2026-12-31
 

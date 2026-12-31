@@ -99,16 +99,24 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		tok = generated
 	}
 	roots := append([]string(nil), opts.AllowedRoots...)
+	cfgMode := ""
 	if cfg, err := LoadServiceConfig(opts.DataDirName); err == nil {
 		roots = append(roots, cfg.AllowedRoots...)
-		if opts.StartupMode == "" && cfg.StartupMode != "" {
-			opts.StartupMode = cfg.StartupMode
-		}
+		cfgMode = strings.TrimSpace(cfg.StartupMode)
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		roots = append(roots, filepath.Dir(exe))
 	}
-	mode, err := NormalizeStartupMode(opts.StartupMode)
+	rawMode := strings.TrimSpace(opts.StartupMode)
+	if rawMode == "" && strings.TrimSpace(opts.ServiceName) != "" {
+		if installed, _, scmMode, err := QueryWindowsService(opts.ServiceName); err == nil && installed && scmMode != "" {
+			rawMode = scmMode
+		}
+	}
+	if rawMode == "" {
+		rawMode = cfgMode
+	}
+	mode, err := NormalizeStartupMode(rawMode)
 	if err != nil {
 		mode = StartupModeAuto
 	}
@@ -201,20 +209,19 @@ func (s *Server) handlePipeConn(handle windows.Handle) {
 		_, _, _ = procDisconnectPipe.Call(uintptr(handle))
 		_ = windows.CloseHandle(handle)
 	}()
-	f := os.NewFile(uintptr(handle), "pipe")
-	// Do NOT call f.Close() because defer closes the raw handle.
-	reader := bufio.NewReader(io.LimitReader(f, 256*1024))
+	rw := pipeHandleRW{h: handle}
+	reader := bufio.NewReader(io.LimitReader(rw, 256*1024))
 	line, err := reader.ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return
 	}
 	var req Request
 	if err := json.Unmarshal(line, &req); err != nil {
-		s.writeResp(f, Response{OK: false, Error: "invalid request payload"})
+		s.writeResp(rw, Response{OK: false, Error: "invalid request payload"})
 		return
 	}
 	resp := s.dispatch(req)
-	s.writeResp(f, resp)
+	s.writeResp(rw, resp)
 }
 
 func (s *Server) writeResp(w io.Writer, resp Response) {
@@ -311,8 +318,70 @@ func (s *Server) dispatch(req Request) Response {
 		}
 		return Response{OK: true, StartupMode: mode}
 
+	case ActionRunScript:
+		return s.handleRunScript(req)
+
 	default:
 		return Response{OK: false, Error: "unknown action"}
+	}
+}
+
+func (s *Server) handleRunScript(req Request) Response {
+	scriptPath, err := ValidatePluginScript(req.PluginID, req.ScriptPath, s.allowedRoots)
+	if err != nil {
+		return Response{OK: false, Error: err.Error()}
+	}
+	if err := ValidateScriptArgs(req.PluginID, req.Args); err != nil {
+		return Response{OK: false, Error: err.Error()}
+	}
+
+	psExe := "powershell.exe"
+	if sysRoot := strings.TrimSpace(os.Getenv("SystemRoot")); sysRoot != "" {
+		cand := filepath.Join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
+			psExe = cand
+		}
+	}
+
+	cmdArgs := []string{
+		"-NoProfile",
+		"-ExecutionPolicy", "Bypass",
+		"-WindowStyle", "Hidden",
+		"-File", scriptPath,
+	}
+	cmdArgs = append(cmdArgs, req.Args...)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, psExe, cmdArgs...)
+	cmd.Dir = filepath.Dir(scriptPath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, runErr := cmd.CombinedOutput()
+	outText := strings.TrimSpace(strings.TrimPrefix(string(out), "\uFEFF"))
+	if len(outText) > 2000 {
+		outText = outText[len(outText)-2000:]
+	}
+	if runErr != nil {
+		exitCode := 1
+		if exitErr, ok := runErr.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		}
+		errMsg := runErr.Error()
+		if outText != "" {
+			errMsg = fmt.Sprintf("script exited with code %d: %s", exitCode, outText)
+		}
+		return Response{
+			OK:       false,
+			Error:    errMsg,
+			ExitCode: exitCode,
+			Output:   outText,
+		}
+	}
+	return Response{
+		OK:       true,
+		ExitCode: 0,
+		Output:   outText,
 	}
 }
 

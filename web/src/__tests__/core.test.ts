@@ -743,7 +743,7 @@ describe('plugin marketplace and runtime lifecycle helpers', () => {
     expect(runtimeSourceLabelKey('')).toBeNull();
 
     const patched = runtimeVariantBadgeInfo('localbridge-patched');
-    expect(patched && t('zh-CN', patched.labelKey)).toBe('LocalBridge 修复版');
+    expect(patched && t('zh-CN', patched.labelKey)).toBe('PrismDock 修复版');
     const upstream = runtimeVariantBadgeInfo('upstream');
     expect(upstream && t('zh-CN', upstream.labelKey)).toBe('上游原版');
   });

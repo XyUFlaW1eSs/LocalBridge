@@ -844,7 +844,7 @@ describe('PluginRuntimeSection and Marketplace DOM behavior', () => {
         expect(a.attributes.rel).toBe('noopener noreferrer');
       }
       if (item.name === 'ready_managed') {
-        expect(fullText).toContain('切换为 LocalBridge 托管版本');
+        expect(fullText).toContain('切换为 PrismDock 托管版本');
         expect(fullText).toContain('只读 ACL 保护');
         expect(fullText).toContain('解除 ACL 锁定');
         expect(fullText).toContain('升级随包新版运行时（UAC）');
@@ -963,7 +963,7 @@ describe('PluginRuntimeSection and Marketplace DOM behavior', () => {
     const fullText = textContent(root);
     expect(fullText).toContain('AirDrop 隔空投送');
     expect(fullText).toContain('Future Companion');
-    expect(fullText).toContain('需升级 LocalBridge / 敬请期待');
+    expect(fullText).toContain('需升级 PrismDock / 敬请期待');
 
     // Toggle Mirror & Sources drawer open
     const marketBtns = collectNodes(

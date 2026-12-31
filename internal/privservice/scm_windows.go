@@ -213,7 +213,6 @@ func QueryWindowsService(serviceName string) (installed bool, running bool, star
 	}
 	running = st.CurrentState == windows.SERVICE_RUNNING
 
-	startupMode = StartupModeAuto
 	var needed uint32
 	_ = windows.QueryServiceConfig(svcHandle, nil, 0, &needed)
 	if needed > 0 {

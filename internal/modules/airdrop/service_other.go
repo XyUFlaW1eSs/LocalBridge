@@ -22,6 +22,11 @@ func detectStandaloneNekoDropClient(context.Context) bool {
 	return false
 }
 
+// RunElevatedPowerShellScript is only supported on Windows.
+func RunElevatedPowerShellScript(ctx context.Context, scriptPath string, args []string, errorFile string) error {
+	return runElevatedPowerShellScript(ctx, scriptPath, args, errorFile)
+}
+
 func runElevatedPowerShellScript(context.Context, string, []string, string) error {
 	return errors.New("NekoDropService is only supported on Windows")
 }

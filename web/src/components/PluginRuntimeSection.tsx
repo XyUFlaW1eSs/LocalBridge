@@ -382,6 +382,7 @@ export function PluginRuntimeSection({
     state === 'not_installed' ||
     state === 'bundled_uninitialized' ||
     state === 'ready' ||
+    state === 'path_mismatch' ||
     state === 'error' ||
     state === 'incompatible';
   const showProvisionButton =
@@ -653,7 +654,7 @@ export function PluginRuntimeSection({
             <p class="plugin-apple-guide">{t(locale, 'pluginRuntimeElevationHint')}</p>
           )}
 
-          {(state === 'ready' || state === 'bundled_uninitialized' || state === 'error') &&
+          {(state === 'ready' || state === 'bundled_uninitialized' || state === 'path_mismatch' || state === 'error') &&
             (runtime?.managed_by_localbridge || runtime?.can_uninstall) && (
             <div class="plugin-runtime-uninstall-box">
               <label class="plugin-checkbox-row">
