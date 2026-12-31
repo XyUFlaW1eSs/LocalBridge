@@ -213,12 +213,26 @@ func (c *HTTPClient) readToken() string {
 			}
 		}
 	}
-	// 2. Default user-level data directory (%APPDATA%\<DataDirName>\api.token).
+	// 2. Explicit absolute unified plugin directory or %APPDATA%\<DataDirName>\api.token.
 	dirName := "ProcBridge"
 	if c.dataDirNameFn != nil {
 		if v := strings.TrimSpace(c.dataDirNameFn()); v != "" {
 			dirName = v
 		}
+	}
+	if filepath.IsAbs(dirName) {
+		if raw, err := os.ReadFile(filepath.Join(dirName, "api.token")); err == nil {
+			if tok := strings.TrimSpace(string(raw)); tok != "" {
+				return tok
+			}
+		}
+		// Fallback to legacy %APPDATA%\ProcBridge\api.token if an already-running instance uses it.
+		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+			if raw, err := os.ReadFile(filepath.Join(cfgDir, "ProcBridge", "api.token")); err == nil {
+				return strings.TrimSpace(string(raw))
+			}
+		}
+		return ""
 	}
 	cfgDir, err := os.UserConfigDir()
 	if err != nil {

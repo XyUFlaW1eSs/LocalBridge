@@ -257,21 +257,23 @@ type StatusSnapshot struct {
 
 // Options configures the AirDrop module.
 type Options struct {
-	Enabled            bool
-	Config             PluginConfig
-	ReceiveDir         string
-	DeviceName         string
-	Executable         string
-	PeerStorePath      string
-	Bus                *eventbus.Bus
-	Pipe               PipeClient
-	Restorer           Restorer
-	Engine             EngineRunner
-	AppleID            AppleIDManager
-	ConfigSaver        func(patch map[string]any) error
-	AutoAcceptProvider func() bool
-	MaxUploadBytes     int64
-	Now                func() time.Time
+	Enabled                    bool
+	Config                     PluginConfig
+	ReceiveDir                 string
+	DeviceName                 string
+	Executable                 string
+	PeerStorePath              string
+	Bus                        *eventbus.Bus
+	Pipe                       PipeClient
+	Restorer                   Restorer
+	Engine                     EngineRunner
+	AppleID                    AppleIDManager
+	ConfigSaver                func(patch map[string]any) error
+	AutoAcceptProvider         func() bool
+	AutoSaveReceiveDirProvider func() bool
+	SaveAsPrompter             func(defaultDir, fileName string) (string, bool, error)
+	MaxUploadBytes             int64
+	Now                        func() time.Time
 }
 
 // Module implements LocalBridge's Apple AirDrop sidecar plugin module.
@@ -612,6 +614,69 @@ func (m *Module) ReloadRuntime(ctx context.Context) {
 		m.refreshHardwareLockedSnapshot(ctx)
 	}
 	m.broadcastUpdate()
+}
+
+// SetReceiveDir updates the active AirDrop receive directory at runtime and syncs it to the running engine.
+func (m *Module) SetReceiveDir(dir string) error {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return errors.New("receive directory must not be empty")
+	}
+	absDir, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return fmt.Errorf("resolve receive directory: %w", err)
+	}
+	if err := os.MkdirAll(absDir, 0o700); err != nil {
+		return fmt.Errorf("create receive directory: %w", err)
+	}
+	m.mu.Lock()
+	m.receiveDir = absDir
+	eng := m.engine
+	deviceName := m.resolveDeviceNameLocked()
+	enabled := m.enabled
+	m.mu.Unlock()
+	if enabled && eng != nil && eng.Running() {
+		ask := true
+		if m.opts.AutoAcceptProvider != nil {
+			ask = !m.opts.AutoAcceptProvider()
+		}
+		_ = eng.UpdateSettings(deviceName, absDir, ask)
+	}
+	return nil
+}
+
+func (m *Module) promptSaveAsAirDropFilesAsync(dir string, fileNames []string) {
+	if m.opts.AutoSaveReceiveDirProvider == nil || m.opts.AutoSaveReceiveDirProvider() || m.opts.SaveAsPrompter == nil {
+		return
+	}
+	names := append([]string(nil), fileNames...)
+	go func() {
+		for _, rawName := range names {
+			name := filepath.Base(strings.TrimSpace(rawName))
+			if name == "" || name == "." {
+				continue
+			}
+			srcPath := filepath.Join(dir, name)
+			if _, err := os.Lstat(srcPath); err != nil {
+				continue
+			}
+			targetPath, selected, err := m.opts.SaveAsPrompter(dir, name)
+			if err != nil || !selected || strings.TrimSpace(targetPath) == "" {
+				continue
+			}
+			if strings.EqualFold(filepath.Clean(srcPath), filepath.Clean(targetPath)) {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+				continue
+			}
+			if err := os.Rename(srcPath, targetPath); err != nil {
+				if copyErr := copyFileStreaming(srcPath, targetPath); copyErr == nil {
+					_ = os.Remove(srcPath)
+				}
+			}
+		}
+	}()
 }
 
 // ApplyConfig applies updated plugin settings live.
@@ -2313,6 +2378,10 @@ func (m *Module) decideReceive(id, action string) (TransferItem, error) {
 			Data: map[string]any{"source": "airdrop", "saved_name": savedName, "peer_name": target.PeerName},
 		})
 	}
+	m.mu.Lock()
+	curReceiveDir := m.receiveDir
+	m.mu.Unlock()
+	m.promptSaveAsAirDropFilesAsync(curReceiveDir, []string{savedName})
 	m.broadcastUpdate()
 	return target, nil
 }
@@ -2925,6 +2994,10 @@ func (m *Module) handleEngineEvent(ev EngineEvent) {
 				Data: map[string]any{"source": "airdrop", "saved_name": saved, "peer_name": peerName},
 			})
 		}
+		m.mu.Lock()
+		curReceiveDir := m.receiveDir
+		m.mu.Unlock()
+		m.promptSaveAsAirDropFilesAsync(curReceiveDir, ev.Names)
 		m.broadcastUpdate()
 
 	case "lost":

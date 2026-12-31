@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>PrismDock Setup</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: linear-gradient(135deg, #eef2ff 0%, #f8fafc 45%, #ecfeff 100%);
+    --card: rgba(255, 255, 255, 0.78);
+    --card-border: rgba(255, 255, 255, 0.9);
+    --text: #1d1d1f;
+    --muted: #5b606c;
+    --accent: #0071e3;
+    --accent-hover: #005bb5;
+    --danger: #d93025;
+    --ok: #16a34a;
+    --line: rgba(15, 23, 42, 0.08);
+    --input-bg: rgba(255, 255, 255, 0.85);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: linear-gradient(135deg, #0b1120 0%, #111827 50%, #0f172a 100%);
+      --card: rgba(24, 32, 48, 0.78);
+      --card-border: rgba(255, 255, 255, 0.12);
+      --text: #f5f5f7;
+      --muted: #9ca3af;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --line: rgba(255, 255, 255, 0.1);
+      --input-bg: rgba(15, 23, 42, 0.7);
+    }
+  }
+  body {
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    user-select: none;
+  }
+  .shell {
+    width: 100%;
+    max-width: 680px;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 22px;
+    backdrop-filter: blur(24px);
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14);
+    padding: 26px 28px;
+  }
+  .hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 18px;
+  }
+  .brand-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+  .brand-sub { font-size: 13px; color: var(--muted); margin-top: 3px; }
+  .pill {
+    font-size: 12px; font-weight: 600; padding: 5px 11px; border-radius: 999px;
+    background: rgba(0, 113, 227, 0.12); color: var(--accent);
+  }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  .field .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .path-row { display: flex; gap: 8px; }
+  .path-row input {
+    flex: 1; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--input-bg); color: var(--text); font-size: 13px;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .options-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px;
+    padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line);
+    background: rgba(128, 128, 128, 0.05); margin-bottom: 14px;
+  }
+  .chk { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; cursor: pointer; }
+  .chk input { margin-top: 2px; accent-color: var(--accent); width: 15px; height: 15px; }
+  .svc-box {
+    padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line);
+    background: rgba(0, 113, 227, 0.05); margin-bottom: 14px;
+  }
+  .svc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
+  select {
+    padding: 7px 10px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--input-bg); color: var(--text); font-size: 13px;
+  }
+  .info-banner {
+    font-size: 12px; color: var(--muted); padding: 9px 12px; border-radius: 10px;
+    background: rgba(128, 128, 128, 0.08); margin-bottom: 16px;
+  }
+  .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+  .btn {
+    border: none; border-radius: 11px; padding: 9px 18px; font-size: 13.5px;
+    font-weight: 600; cursor: pointer; transition: all .15s ease;
+  }
+  .btn-secondary { background: rgba(128, 128, 128, 0.14); color: var(--text); }
+  .btn-secondary:hover { background: rgba(128, 128, 128, 0.22); }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .btn-danger { background: var(--danger); color: #fff; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .progress-wrap { margin: 22px 0; }
+  progress { width: 100%; height: 10px; border-radius: 999px; overflow: hidden; }
+  .progress-msg { font-size: 13px; color: var(--muted); margin-top: 8px; }
+  .result-ok { color: var(--ok); font-weight: 700; font-size: 16px; margin-bottom: 8px; }
+  .result-err { color: var(--danger); font-weight: 700; font-size: 15px; margin-bottom: 8px; }
+  .warn-list { font-size: 12.5px; color: #b45309; margin-top: 8px; padding-left: 18px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="hero">
+    <div>
+      <div class="brand-title" id="app-name">PrismDock 安装向导</div>
+      <div class="brand-sub" id="app-sub">本地优先局域网协同与传输工作台</div>
+    </div>
+    <span class="pill" id="version-pill">v0.4.0</span>
+  </div>
+
+  <!-- Install form -->
+  <div id="step-form">
+    <div class="field">
+      <label for="install-dir">程序安装目录</label>
+      <div class="path-row">
+        <input id="install-dir" type="text" />
+        <button class="btn btn-secondary" type="button" id="browse-install">浏览…</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="receive-dir">文件传输默认保存目录</label>
+      <div class="path-row">
+        <input id="receive-dir" type="text" />
+        <button class="btn btn-secondary" type="button" id="browse-receive">浏览…</button>
+      </div>
+      <div class="hint">
+        <label class="chk" style="margin-top:6px;">
+          <input id="auto-save" type="checkbox" checked />
+          <span>默认直接保存到上述目录（取消勾选则在收到文件后弹窗选择保存位置）</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="svc-box">
+      <label class="chk">
+        <input id="reg-service" type="checkbox" checked />
+        <span><strong>注册统一系统权限服务（推荐，免 UAC）</strong> — 后续启动 PrismFlow 及其他需管理员权限的扩展无需再弹管理员提示</span>
+      </label>
+      <div class="svc-row">
+        <span style="font-size:12.5px;color:var(--muted);">权限服务启动策略</span>
+        <select id="svc-mode">
+          <option value="auto">开机自动启动（同 Clash Verge）</option>
+          <option value="on_demand">跟随应用按需启动</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="options-grid">
+      <label class="chk"><input id="opt-desktop" type="checkbox" checked /><span>创建桌面快捷方式</span></label>
+      <label class="chk"><input id="opt-startmenu" type="checkbox" checked /><span>创建开始菜单快捷方式</span></label>
+      <label class="chk"><input id="opt-autostart" type="checkbox" /><span>开机自动启动应用</span></label>
+      <label class="chk"><input id="opt-context" type="checkbox" checked /><span>添加资源管理器右键菜单</span></label>
+    </div>
+
+    <div class="info-banner" id="userdata-note">
+      配置、偏好、文件记录与插件设置统一保存在 C 盘用户目录，后续升级无需重新配置。
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-secondary" type="button" id="btn-cancel">取消</button>
+      <button class="btn btn-primary" type="button" id="btn-install">开始安装</button>
+    </div>
+  </div>
+
+  <!-- Uninstall form -->
+  <div id="step-uninstall" class="hidden">
+    <p style="font-size:14px;line-height:1.6;margin-bottom:14px;">
+      即将卸载 <strong id="un-name">PrismDock</strong>，并自动清理系统权限服务、右键菜单与快捷方式。
+    </p>
+    <div class="field">
+      <label class="chk">
+        <input id="un-remove-data" type="checkbox" />
+        <span>同时删除 C 盘用户目录中的全部配置文件与插件数据（默认保留以便重新安装）</span>
+      </label>
+    </div>
+    <div class="actions">
+      <button class="btn btn-secondary" type="button" id="btn-un-cancel">取消</button>
+      <button class="btn btn-danger" type="button" id="btn-un-run">确认卸载</button>
+    </div>
+  </div>
+
+  <!-- Progress -->
+  <div id="step-progress" class="hidden">
+    <div class="progress-wrap">
+      <progress id="prog-bar" max="100" value="5"></progress>
+      <div class="progress-msg" id="prog-msg">正在准备...</div>
+    </div>
+  </div>
+
+  <!-- Done -->
+  <div id="step-done" class="hidden">
+    <div id="done-title" class="result-ok">安装完成</div>
+    <div id="done-detail" style="font-size:13px;color:var(--muted);line-height:1.6;"></div>
+    <ul id="done-warns" class="warn-list hidden"></ul>
+    <div class="actions">
+      <button class="btn btn-secondary" type="button" id="btn-close">关闭</button>
+      <button class="btn btn-primary" type="button" id="btn-launch">立即启动</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = {};
+
+async function api(path, body) {
+  const opts = body !== undefined
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    : {};
+  const r = await fetch(path, opts);
+  return await r.json();
+}
+
+async function init() {
+  state = await api('/api/init');
+  const app = state.app_name || 'PrismDock';
+  document.title = app + (state.uninstall_mode ? ' 卸载向导' : ' 安装向导');
+  $('app-name').textContent = app + (state.uninstall_mode ? ' 卸载向导' : ' 安装向导');
+  $('version-pill').textContent = (state.version || 'v0.4.0') + (state.variant ? ' · ' + state.variant : '');
+  $('un-name').textContent = app;
+
+  if (state.uninstall_mode) {
+    $('step-form').classList.add('hidden');
+    $('step-uninstall').classList.remove('hidden');
+    return;
+  }
+  $('install-dir').value = state.default_install_dir || '';
+  $('receive-dir').value = state.default_receive_dir || '';
+  if (state.user_data_dir) {
+    $('userdata-note').textContent = '用户配置目录：' + state.user_data_dir + '（升级自动保留全部偏好与插件设置）';
+  }
+}
+
+$('browse-install').onclick = async () => {
+  const res = await api('/api/pick-folder', { title: '选择程序安装目录', initial: $('install-dir').value });
+  if (res.selected && res.path) $('install-dir').value = res.path;
+};
+$('browse-receive').onclick = async () => {
+  const res = await api('/api/pick-folder', { title: '选择文件默认保存目录', initial: $('receive-dir').value });
+  if (res.selected && res.path) $('receive-dir').value = res.path;
+};
+$('reg-service').onchange = () => {
+  $('svc-mode').disabled = !$('reg-service').checked;
+};
+$('btn-cancel').onclick = () => api('/api/close', {});
+$('btn-un-cancel').onclick = () => api('/api/close', {});
+$('btn-close').onclick = () => api('/api/close', {});
+
+$('btn-install').onclick = async () => {
+  $('step-form').classList.add('hidden');
+  $('step-progress').classList.remove('hidden');
+  const timer = setInterval(async () => {
+    try {
+      const p = await api('/api/progress');
+      $('prog-bar').value = p.percent || 0;
+      $('prog-msg').textContent = p.message || '';
+    } catch {}
+  }, 250);
+
+  const res = await api('/api/install', {
+    install_dir: $('install-dir').value.trim(),
+    receive_dir: $('receive-dir').value.trim(),
+    auto_save_receive_dir: $('auto-save').checked,
+    register_service: $('reg-service').checked,
+    service_startup_mode: $('svc-mode').value,
+    auto_start: $('opt-autostart').checked,
+    explorer_context_menu: $('opt-context').checked,
+    desktop_shortcut: $('opt-desktop').checked,
+    start_menu_shortcut: $('opt-startmenu').checked,
+  });
+  clearInterval(timer);
+  $('step-progress').classList.add('hidden');
+  $('step-done').classList.remove('hidden');
+
+  if (res.ok) {
+    $('done-title').className = 'result-ok';
+    $('done-title').textContent = (state.app_name || 'PrismDock') + ' 安装完成！';
+    $('done-detail').textContent = '安装位置：' + res.install_dir + ' | 默认保存目录：' + res.receive_dir;
+    if (res.warnings && res.warnings.length) {
+      $('done-warns').classList.remove('hidden');
+      $('done-warns').innerHTML = res.warnings.map((w) => '<li>' + w + '</li>').join('');
+    }
+    $('btn-launch').onclick = () => api('/api/launch-and-close', { exe: res.main_exe_path });
+  } else {
+    $('done-title').className = 'result-err';
+    $('done-title').textContent = '安装失败';
+    $('done-detail').textContent = res.error || '未知错误';
+    $('btn-launch').classList.add('hidden');
+  }
+};
+
+$('btn-un-run').onclick = async () => {
+  $('step-uninstall').classList.add('hidden');
+  $('step-progress').classList.remove('hidden');
+  $('prog-bar').value = 50;
+  $('prog-msg').textContent = '正在卸载并清理系统集成...';
+  const res = await api('/api/uninstall', { remove_data: $('un-remove-data').checked });
+  $('step-progress').classList.add('hidden');
+  $('step-done').classList.remove('hidden');
+  $('btn-launch').classList.add('hidden');
+  if (res.ok) {
+    $('done-title').className = 'result-ok';
+    $('done-title').textContent = '卸载完成';
+    $('done-detail').textContent = '应用与系统集成已清理完成。';
+  } else {
+    $('done-title').className = 'result-err';
+    $('done-title').textContent = '卸载出现问题';
+    $('done-detail').textContent = res.error || '未知错误';
+  }
+};
+
+void init();
+</script>
+</body>
+</html>

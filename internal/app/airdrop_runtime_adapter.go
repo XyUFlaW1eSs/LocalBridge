@@ -10,22 +10,25 @@ import (
 
 	airdropModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/airdrop"
 	pluginsModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/plugins"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/privservice"
 )
 
 type airdropRuntimeAdapterConfig struct {
-	Executable string
-	DataDir    string
-	AppVersion string
-	AirDrop    *airdropModule.Module
-	Plugins    *pluginsModule.Module
-	HTTPClient *http.Client
-	Manager    *airdropModule.RuntimeManager
+	Executable     string
+	DataDir        string
+	AppVersion     string
+	AirDrop        *airdropModule.Module
+	Plugins        *pluginsModule.Module
+	PrivController privservice.Controller
+	HTTPClient     *http.Client
+	Manager        *airdropModule.RuntimeManager
 }
 
 // airdropRuntimeAdapter bridges airdropModule.RuntimeManager to pluginsModule.RuntimeManager.
 type airdropRuntimeAdapter struct {
 	rm      *airdropModule.RuntimeManager
 	plugins *pluginsModule.Module
+	priv    privservice.Controller
 }
 
 func newAirDropRuntimeAdapter(cfg airdropRuntimeAdapterConfig) *airdropRuntimeAdapter {
@@ -92,6 +95,7 @@ func newAirDropRuntimeAdapter(cfg airdropRuntimeAdapterConfig) *airdropRuntimeAd
 	return &airdropRuntimeAdapter{
 		rm:      rm,
 		plugins: cfg.Plugins,
+		priv:    cfg.PrivController,
 	}
 }
 
@@ -154,6 +158,11 @@ func (a *airdropRuntimeAdapter) Repair(ctx context.Context) (pluginsModule.Runti
 }
 
 func (a *airdropRuntimeAdapter) StartService(ctx context.Context) (pluginsModule.RuntimeStatus, error) {
+	if a.priv != nil && a.priv.IsInstalled() {
+		if err := a.priv.ControlService(ctx, "NekoDropService", "start"); err == nil {
+			return a.Status(ctx)
+		}
+	}
 	st, err := a.rm.StartService(ctx)
 	return a.convertStatus(st), mapAirDropRuntimeError(err)
 }

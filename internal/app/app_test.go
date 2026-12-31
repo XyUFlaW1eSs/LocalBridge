@@ -337,6 +337,7 @@ func TestAppAggregatesModuleMetadataAndPreservesAuthBoundaries(t *testing.T) {
 		"system.capabilities",
 		"system.config.read",
 		"sync.jobs",
+		"system.privilege_service",
 		"files.share",
 		"files.download",
 		"files.receive",
@@ -363,6 +364,9 @@ func TestAppAggregatesModuleMetadataAndPreservesAuthBoundaries(t *testing.T) {
 		remote string
 		want   int
 	}{
+		{http.MethodGet, "/api/v1/system/brand", "192.168.1.10:1234", http.StatusOK},
+		{http.MethodGet, "/api/v1/system/service", "127.0.0.1:1234", http.StatusOK},
+		{http.MethodGet, "/api/v1/system/service", "192.168.1.10:1234", http.StatusUnauthorized},
 		{http.MethodGet, "/api/v1/clipboard/status", "127.0.0.1:1234", http.StatusOK},
 		{http.MethodGet, "/api/v1/clipboard/status", "192.168.1.10:1234", http.StatusUnauthorized},
 		{http.MethodGet, "/api/v1/clipboard/latest", "127.0.0.1:1234", http.StatusUnauthorized},
@@ -418,6 +422,7 @@ func TestAppDisabledModulesOmitCapabilitiesAndRules(t *testing.T) {
 		"system.health",
 		"system.capabilities",
 		"system.config.read",
+		"system.privilege_service",
 		"device.registry",
 		"device.pairing",
 		"device.discovery",
@@ -536,7 +541,7 @@ func TestAppAirDropToggleStatusAndEmbeddedWebAssets(t *testing.T) {
 	if appRec.Code != http.StatusOK {
 		t.Fatalf("GET /app/ status = %d", appRec.Code)
 	}
-	if !strings.Contains(appRec.Body.String(), "LocalBridge") || !strings.Contains(appRec.Body.String(), "/app/assets/index-") {
+	if !strings.Contains(appRec.Body.String(), "PrismDock") || !strings.Contains(appRec.Body.String(), "/app/assets/index-") {
 		t.Fatalf("unexpected /app/ HTML: %s", appRec.Body.String())
 	}
 

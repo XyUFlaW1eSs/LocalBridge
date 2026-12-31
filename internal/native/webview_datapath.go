@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 )
 
 // resolveWebViewDataPath returns a permission-isolated WebView2 UserDataFolder path
@@ -21,7 +23,11 @@ func resolveWebViewDataPath(localAppData, appData, tempDir string, elevated bool
 	if elevated {
 		profile = "elevated"
 	}
-	return filepath.Join(base, "LocalBridge", "WebView2", profile)
+	dirName := brand.Current().DataDirName
+	if dirName == "" {
+		dirName = "PrismDock"
+	}
+	return filepath.Join(base, dirName, "WebView2", profile)
 }
 
 // sessionWebViewDataPath returns a PID-scoped sibling UserDataFolder used as a

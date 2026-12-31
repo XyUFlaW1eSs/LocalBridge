@@ -2,6 +2,21 @@
 
 记录 LocalBridge 的主要版本演进与重要变更。
 
+## [0.5.0] - 2026-12-31
+
+- **品牌解耦与更名（PrismDock）**：
+  - 引入 `internal/brand` 与根目录 `brand.json` / 编译期 `ldflags` 品牌解耦机制，默认品牌名升级为 **PrismDock**，全面驱动桌面窗口、托盘、右键菜单、Web GUI、移动端分享/接收页、数据目录及系统服务名。
+- **统一 C 盘用户配置路径与平滑迁移**：
+  - 引入 `internal/paths`，将设置偏好、文件记录、设备与凭据以及插件配置（含 PrismFlow）统一默认存放在 `%APPDATA%\PrismDock\`（支持 `portable.flag` 便携回退），首次启动自动非破坏性迁移旧目录数据，升级不丢配置。
+- **可配置文件保存目录与弹窗另存开关**：
+  - 新增可随时通过原生文件夹选择器修改的文件默认保存目录（`receive_dir`）与 `auto_save_receive_dir` 开关；关闭时局域网与 AirDrop 收到文件后自动弹出 Windows 原生「另存为」窗口选择路径，并在接收记录列表支持随时「另存为」。
+- **统一系统权限服务（`PrismDockService`，免 UAC）**：
+  - 新增纯 Go Windows 系统服务 `prismdock-service.exe` 与 Named Pipe + Token 安全 IPC，支持「开机自动启动」或「跟随应用按需启动」；注册一次后，PrismFlow（WinDivert）及后续需提权扩展与 AirDrop 服务控制均可免 UAC 直接启动。
+- **PrismFlow 进程级透明代理插件**：
+  - 集成并内置 PrismFlow（ProcBridge）进程代理侧车、流量统计/持久化日志与完整 Liquid Glass 管理视图。
+- **纯 Go 图形化 Setup 安装包发布模式**：
+  - 新增 `cmd/prismdock-setup` 自包含图形化安装与卸载向导（支持自选安装目录、默认保存目录、自动保存开关、权限服务注册、快捷方式与卸载注册表），`scripts/release.ps1` 同步输出 Lite/Full ZIP 与 Lite/Full Setup `.exe` 安装包。
+
 ## [Unreleased]
 
 - **安全与传输基础设施**：

@@ -15,16 +15,19 @@ import (
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/module"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/plugins"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/privservice"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 )
 
 const maxRequestBodyBytes = 1 << 20
 
 type Options struct {
-	Enabled    bool
-	Config     PluginConfig
-	Executable string
-	Client     SidecarClient
+	Enabled        bool
+	Config         PluginConfig
+	Executable     string
+	UnifiedDataDir string
+	PrivController privservice.Controller
+	Client         SidecarClient
 }
 
 type Module struct {
@@ -32,6 +35,8 @@ type Module struct {
 	enabled        bool
 	cfg            PluginConfig
 	executable     string
+	unifiedDataDir string
+	priv           privservice.Controller
 	client         SidecarClient
 	managedRunning bool
 	logger         *slog.Logger
@@ -46,10 +51,12 @@ func New(opts Options, logger *slog.Logger) *Module {
 		cfg = DefaultPluginConfig()
 	}
 	m := &Module{
-		enabled:    opts.Enabled,
-		cfg:        cfg,
-		executable: opts.Executable,
-		logger:     logger,
+		enabled:        opts.Enabled,
+		cfg:            cfg,
+		executable:     opts.Executable,
+		unifiedDataDir: strings.TrimSpace(opts.UnifiedDataDir),
+		priv:           opts.PrivController,
+		logger:         logger,
 	}
 	if opts.Client != nil {
 		m.client = opts.Client
@@ -65,10 +72,7 @@ func New(opts Options, logger *slog.Logger) *Module {
 				return fmt.Sprintf("http://127.0.0.1:%d", port)
 			},
 			func() string {
-				m.mu.RLock()
-				dir := m.cfg.DataDirName
-				m.mu.RUnlock()
-				return dir
+				return m.effectiveDataDir()
 			},
 			func() string {
 				m.mu.RLock()
@@ -83,6 +87,17 @@ func New(opts Options, logger *slog.Logger) *Module {
 		)
 	}
 	return m
+}
+
+func (m *Module) effectiveDataDir() string {
+	m.mu.RLock()
+	dir := strings.TrimSpace(m.cfg.DataDirName)
+	unified := m.unifiedDataDir
+	m.mu.RUnlock()
+	if unified != "" && (dir == "" || strings.EqualFold(dir, "ProcBridge")) {
+		return unified
+	}
+	return dir
 }
 
 func (m *Module) Name() string { return "procbridge" }
@@ -174,32 +189,68 @@ func (m *Module) markManagedRunning() {
 }
 
 func (m *Module) ensureSidecarRunning(ctx context.Context, elevate bool) error {
-	if _, err := m.client.Health(ctx); err == nil {
-		if !elevate {
-			return nil
-		}
-		return m.client.Elevate(ctx)
-	}
+	dataDir := m.effectiveDataDir()
 	m.mu.RLock()
 	cfg := m.cfg
 	exe := m.executable
+	priv := m.priv
 	m.mu.RUnlock()
+
+	if h, err := m.client.Health(ctx); err == nil {
+		if !elevate || h.IsAdmin {
+			return nil
+		}
+		// Sidecar is running without admin rights; if PrismDock privilege service is installed,
+		// restart through the service with zero UAC instead of prompting UAC.
+		if priv != nil && priv.IsInstalled() {
+			bin := resolveSidecarBinary(cfg.RuntimeDir, exe)
+			if bin != "" {
+				_ = m.client.Shutdown(ctx)
+				time.Sleep(350 * time.Millisecond)
+				args := buildSidecarArgs(cfg.APIPort, dataDir, true)
+				if _, err := priv.StartPlugin(ctx, "procbridge", bin, args, filepath.Dir(bin)); err == nil {
+					m.markManagedRunning()
+					return m.waitForHealth(ctx, 5*time.Second)
+				}
+			}
+		}
+		return m.client.Elevate(ctx)
+	}
 
 	bin := resolveSidecarBinary(cfg.RuntimeDir, exe)
 	if bin == "" {
 		return fmt.Errorf("procbridge sidecar binary not installed")
 	}
-	if err := launchSidecarBinary(bin, cfg.APIPort, cfg.DataDirName, elevate); err != nil {
+
+	// Prefer unified PrismDock privilege service when installed (zero UAC + instant WinDivert rights).
+	if priv != nil && priv.IsInstalled() {
+		args := buildSidecarArgs(cfg.APIPort, dataDir, elevate)
+		if _, err := priv.StartPlugin(ctx, "procbridge", bin, args, filepath.Dir(bin)); err == nil {
+			m.markManagedRunning()
+			return m.waitForHealth(ctx, 5*time.Second)
+		} else {
+			m.logger.Warn("privilege service start for procbridge failed; falling back to direct launch", "error", err)
+		}
+	}
+
+	if err := launchSidecarBinary(bin, cfg.APIPort, dataDir, elevate); err != nil {
 		return err
 	}
 	m.markManagedRunning()
-	// Wait briefly for loopback API to come up
-	deadline := time.Now().Add(4 * time.Second)
+	return m.waitForHealth(ctx, 4*time.Second)
+}
+
+func (m *Module) waitForHealth(ctx context.Context, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if _, err := m.client.Health(ctx); err == nil {
 			return nil
 		}
-		time.Sleep(150 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(150 * time.Millisecond):
+		}
 	}
 	return nil
 }
@@ -356,6 +407,14 @@ func (m *Module) handleReloadEngine(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleElevate(w http.ResponseWriter, r *http.Request) {
 	if !m.allow(w, r) {
+		return
+	}
+	if m.priv != nil && m.priv.IsInstalled() {
+		if err := m.ensureSidecarRunning(r.Context(), true); err != nil {
+			writeError(w, http.StatusConflict, plugins.SanitizeDiagnosticText(err.Error()), r)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "via_service": true})
 		return
 	}
 	if err := m.client.Elevate(r.Context()); err != nil {

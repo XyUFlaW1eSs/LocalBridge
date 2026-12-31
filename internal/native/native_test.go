@@ -77,55 +77,66 @@ func (r *fakeRegistry) DeleteKey(key string) error {
 }
 
 func TestSyncRegistryEnablesAndDisablesNativeIntegrations(t *testing.T) {
+	runValueName, paths, menuLabel := activeRegistryKeys()
+	legacyPaths := buildExplorerPaths(legacyContextMenuKey)
 	reg := newFakeRegistry()
-	// Seed legacy flat Explorer command to verify clean migration to cascading submenu.
-	_ = reg.SetString(explorerMenuKey, "", "legacy label")
-	_ = reg.SetString(explorerKey, "", "legacy.exe -share %*")
+	// Seed legacy flat Explorer command and legacy LocalBridge keys to verify clean migration.
+	_ = reg.SetString(autoStartKey, legacyRegistryValue, `"C:\old\localbridge.exe"`)
+	_ = reg.SetString(legacyPaths.menuKey, "", "legacy label")
+	_ = reg.SetString(legacyPaths.legacyCmdKey, "", "legacy.exe -share %*")
+	_ = reg.SetString(paths.menuKey, "", "legacy label")
+	_ = reg.SetString(paths.legacyCmdKey, "", "legacy.exe -share %*")
 
 	value := settings.Defaults()
 	value.AutoStart = true
 	value.ExplorerContextMenu = true
-	if err := SyncRegistry(reg, `C:\Program Files\LocalBridge\localbridge.exe`, `C:\Users\me\Local Bridge\config.yaml`, value); err != nil {
+	if err := SyncRegistry(reg, `C:\Program Files\PrismDock\prismdock.exe`, `C:\Users\me\Prism Dock\config.yaml`, value); err != nil {
 		t.Fatal(err)
 	}
-	auto := reg.values[autoStartKey][registryValue]
-	if !strings.Contains(auto, `"C:\Program Files\LocalBridge\localbridge.exe"`) || !strings.Contains(auto, `-config "C:\Users\me\Local Bridge\config.yaml"`) {
+	auto := reg.values[autoStartKey][runValueName]
+	if !strings.Contains(auto, `"C:\Program Files\PrismDock\prismdock.exe"`) || !strings.Contains(auto, `-config "C:\Users\me\Prism Dock\config.yaml"`) {
 		t.Fatalf("unsafe or incomplete auto-start command: %q", auto)
 	}
-	if _, legacyCmdExists := reg.values[explorerKey]; legacyCmdExists {
+	if _, legacyAutoExists := reg.values[autoStartKey][legacyRegistryValue]; legacyAutoExists {
+		t.Fatal("legacy LocalBridge auto-start value was not cleaned up")
+	}
+	if _, legacyCmdExists := reg.values[paths.legacyCmdKey]; legacyCmdExists {
 		t.Fatal("legacy direct Explorer command key was not cleaned up")
 	}
-	if _, legacyDefaultExists := reg.values[explorerMenuKey][""]; legacyDefaultExists {
+	if _, legacyMenuExists := reg.values[legacyPaths.menuKey]; legacyMenuExists {
+		t.Fatal("legacy LocalBridgeShare Explorer menu key was not cleaned up")
+	}
+	if _, legacyDefaultExists := reg.values[paths.menuKey][""]; legacyDefaultExists {
 		t.Fatal("legacy Explorer default label value was not cleaned up")
 	}
-	if reg.values[explorerMenuKey]["MUIVerb"] != explorerLabel || reg.values[explorerMenuKey]["SubCommands"] != "" || reg.values[explorerMenuKey]["MultiSelectModel"] != "Player" {
-		t.Fatalf("Explorer cascading parent menu metadata is incomplete: %#v", reg.values[explorerMenuKey])
+	if reg.values[paths.menuKey]["MUIVerb"] != menuLabel || reg.values[paths.menuKey]["SubCommands"] != "" || reg.values[paths.menuKey]["MultiSelectModel"] != "Player" {
+		t.Fatalf("Explorer cascading parent menu metadata is incomplete: %#v", reg.values[paths.menuKey])
 	}
-	shareCmd := reg.values[explorerShareCommandKey][""]
+	shareCmd := reg.values[paths.shareCommandKey][""]
 	if !strings.Contains(shareCmd, "-share %*") {
 		t.Fatalf("Explorer share command does not preserve multi-selection: %q", shareCmd)
 	}
-	airDropCmd := reg.values[explorerAirDropCommandKey][""]
+	airDropCmd := reg.values[paths.airDropCommandKey][""]
 	if !strings.Contains(airDropCmd, "-airdrop-send %*") {
 		t.Fatalf("Explorer AirDrop command does not preserve multi-selection: %q", airDropCmd)
 	}
 
 	value.AutoStart = false
 	value.ExplorerContextMenu = false
-	if err := SyncRegistry(reg, `C:\Program Files\LocalBridge\localbridge.exe`, "", value); err != nil {
+	if err := SyncRegistry(reg, `C:\Program Files\PrismDock\prismdock.exe`, "", value); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reg.values[autoStartKey][registryValue]; ok {
+	if _, ok := reg.values[autoStartKey][runValueName]; ok {
 		t.Fatal("auto-start value survived disable")
 	}
 	for _, k := range []string{
-		explorerShareCommandKey,
-		explorerShareKey,
-		explorerAirDropCommandKey,
-		explorerAirDropKey,
-		explorerShellKey,
-		explorerKey,
-		explorerMenuKey,
+		paths.shareCommandKey,
+		paths.shareKey,
+		paths.airDropCommandKey,
+		paths.airDropKey,
+		paths.shellKey,
+		paths.legacyCmdKey,
+		paths.menuKey,
 	} {
 		if _, ok := reg.values[k]; ok {
 			t.Fatalf("Explorer menu key %q survived disable", k)
@@ -134,23 +145,24 @@ func TestSyncRegistryEnablesAndDisablesNativeIntegrations(t *testing.T) {
 }
 
 func TestNativeSettingsApplierRollsBackPartialRegistryUpdate(t *testing.T) {
+	_, paths, _ := activeRegistryKeys()
 	store, err := settings.NewStore(filepath.Join(t.TempDir(), "settings.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	reg := newFakeRegistry()
-	backend := &registrySettingsBackend{registry: reg, executable: `C:\Program Files\LocalBridge\localbridge.exe`, configPath: `C:\Users\me\config.json`}
+	backend := &registrySettingsBackend{registry: reg, executable: `C:\Program Files\PrismDock\prismdock.exe`, configPath: `C:\Users\me\config.json`}
 	module := newModule(store, nil, nil, backend)
 	value := settings.Defaults()
 	value.AutoStart = true
 	value.ExplorerContextMenu = true
-	reg.failKey = explorerMenuKey
+	reg.failKey = paths.menuKey
 	reg.failName = "Icon"
 	reg.failOnce = true
 	if _, err := store.Set(value); err == nil {
 		t.Fatal("partial registry update unexpectedly succeeded")
 	}
-	if store.Get() != settings.Defaults() || len(reg.values[autoStartKey]) != 0 || len(reg.values[explorerKey]) != 0 || len(reg.values[explorerMenuKey]) != 0 {
+	if store.Get() != settings.Defaults() || len(reg.values[autoStartKey]) != 0 || len(reg.values[paths.legacyCmdKey]) != 0 || len(reg.values[paths.menuKey]) != 0 {
 		t.Fatalf("registry transaction did not restore old state: settings=%#v registry=%#v", store.Get(), reg.values)
 	}
 	if err := module.Start(context.Background()); err != nil {
@@ -500,7 +512,8 @@ func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := newFakeRegistry()
-	backend := &registrySettingsBackend{registry: reg, executable: `C:\Program Files\LocalBridge\localbridge.exe`, configPath: `C:\Users\me\config.json`}
+	runValueName, paths, _ := activeRegistryKeys()
+	backend := &registrySettingsBackend{registry: reg, executable: `C:\Program Files\PrismDock\prismdock.exe`, configPath: `C:\Users\me\config.json`}
 	module := newModule(store, nil, nil, backend)
 	if err := module.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -512,13 +525,13 @@ func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
 	if _, err := store.Apply(unsaved); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := reg.values[autoStartKey][registryValue]; !ok {
+	if _, ok := reg.values[autoStartKey][runValueName]; !ok {
 		t.Fatal("runtime apply did not write auto-start registry value")
 	}
-	if _, ok := reg.values[explorerShareCommandKey][""]; !ok {
+	if _, ok := reg.values[paths.shareCommandKey][""]; !ok {
 		t.Fatal("runtime apply did not write Explorer share registry command")
 	}
-	if _, ok := reg.values[explorerAirDropCommandKey][""]; !ok {
+	if _, ok := reg.values[paths.airDropCommandKey][""]; !ok {
 		t.Fatal("runtime apply did not write Explorer AirDrop registry command")
 	}
 
@@ -528,16 +541,16 @@ func TestModuleStopRestoresSavedSettingsWhenUnsaved(t *testing.T) {
 	if store.HasUnsavedChanges() {
 		t.Fatal("unsaved runtime state survived graceful shutdown")
 	}
-	if _, ok := reg.values[autoStartKey][registryValue]; ok {
+	if _, ok := reg.values[autoStartKey][runValueName]; ok {
 		t.Fatal("shutdown did not revert unsaved auto-start registry value")
 	}
-	if _, ok := reg.values[explorerShareCommandKey]; ok {
+	if _, ok := reg.values[paths.shareCommandKey]; ok {
 		t.Fatal("shutdown did not revert unsaved Explorer share registry command")
 	}
-	if _, ok := reg.values[explorerAirDropCommandKey]; ok {
+	if _, ok := reg.values[paths.airDropCommandKey]; ok {
 		t.Fatal("shutdown did not revert unsaved Explorer AirDrop registry command")
 	}
-	if _, ok := reg.values[explorerMenuKey]; ok {
+	if _, ok := reg.values[paths.menuKey]; ok {
 		t.Fatal("shutdown did not revert unsaved Explorer menu registry key")
 	}
 }
@@ -763,22 +776,22 @@ func TestResolveWebViewDataPathIsolation(t *testing.T) {
 	if userPath == adminPath {
 		t.Fatalf("standard and elevated WebView2 data paths must be isolated: %q", userPath)
 	}
-	if !strings.HasSuffix(filepath.ToSlash(userPath), "/LocalBridge/WebView2/user") {
+	if !strings.HasSuffix(filepath.ToSlash(userPath), "/PrismDock/WebView2/user") {
 		t.Fatalf("unexpected user data path: %q", userPath)
 	}
-	if !strings.HasSuffix(filepath.ToSlash(adminPath), "/LocalBridge/WebView2/elevated") {
+	if !strings.HasSuffix(filepath.ToSlash(adminPath), "/PrismDock/WebView2/elevated") {
 		t.Fatalf("unexpected elevated data path: %q", adminPath)
 	}
 
 	// Falls back to appData when localAppData is empty
 	fallbackPath := resolveWebViewDataPath("", `C:\Users\Alice\AppData\Roaming`, `C:\Temp`, false)
-	if !strings.HasSuffix(filepath.ToSlash(fallbackPath), "/LocalBridge/WebView2/user") {
+	if !strings.HasSuffix(filepath.ToSlash(fallbackPath), "/PrismDock/WebView2/user") {
 		t.Fatalf("unexpected appdata fallback path: %q", fallbackPath)
 	}
 
 	// Session fallback creates a PID-scoped sibling directory
 	sessPath := sessionWebViewDataPath(userPath, 4242)
-	if !strings.HasSuffix(filepath.ToSlash(sessPath), "/LocalBridge/WebView2/session-4242") {
+	if !strings.HasSuffix(filepath.ToSlash(sessPath), "/PrismDock/WebView2/session-4242") {
 		t.Fatalf("unexpected session fallback path: %q", sessPath)
 	}
 }

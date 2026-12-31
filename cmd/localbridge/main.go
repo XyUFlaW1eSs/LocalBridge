@@ -17,11 +17,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/credentials"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/diagnostics"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/logger"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/native"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/paths"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/transport"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/version"
@@ -57,8 +59,26 @@ func main() {
 	credentialAction := flag.String("credential-action", "", "credential operation: set, delete, or status")
 	credentialName := flag.String("credential-name", "", "credential reference name for the operation")
 	flag.Parse()
+	executable, _ := os.Executable()
+	exeDir := ""
+	if strings.TrimSpace(executable) != "" {
+		exeDir = filepath.Dir(executable)
+	}
+	// Load decoupled brand configuration from exeDir/brand.json and user profile.
+	activeBrand, brandErr := brand.Load(filepath.Join(exeDir, "brand.json"))
+	if brandErr == nil {
+		activeBrand = brand.SetCurrent(activeBrand)
+	} else {
+		activeBrand = brand.SetCurrent(brand.Default())
+	}
+	layout := paths.Resolve(exeDir, activeBrand.DataDirName)
+	if userBrand, err := brand.Load(filepath.Join(exeDir, "brand.json"), layout.BrandFile); err == nil {
+		activeBrand = brand.SetCurrent(userBrand)
+		layout = paths.Resolve(exeDir, activeBrand.DataDirName)
+	}
+
 	if *showVersion {
-		println("LocalBridge", version.Value)
+		println(activeBrand.AppName, version.Value)
 		return
 	}
 
@@ -68,8 +88,7 @@ func main() {
 			configFlagProvided = true
 		}
 	})
-	executable, _ := os.Executable()
-	resolvedConfigPath := resolveConfigPath(*configPath, configFlagProvided, executable, regularFileExists)
+	resolvedConfigPath := resolveStartupConfigPath(*configPath, configFlagProvided, executable, layout, regularFileExists)
 	cliLogger := logger.New("info", "pretty", os.Stderr).With("module", "app")
 
 	var cfg config.Config
@@ -82,6 +101,19 @@ func main() {
 	if err != nil {
 		cliLogger.Error("failed to load configuration", "error", err)
 		os.Exit(1)
+	}
+	if !configFlagProvided {
+		paths.ApplyToConfig(&cfg, layout)
+		var legacyDirs []string
+		if exeDir != "" {
+			legacyDirs = append(legacyDirs, filepath.Join(exeDir, "data"))
+		}
+		if userCfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(userCfgDir) != "" {
+			legacyDirs = append(legacyDirs, filepath.Join(userCfgDir, "LocalBridge", "data"))
+		}
+		if migrated := paths.MigrateLegacyData(legacyDirs, layout); len(migrated) > 0 {
+			cliLogger.Info("migrated legacy data files into unified user directory", "count", len(migrated))
+		}
 	}
 	cliLogger = logger.New(cfg.Logging.Level, cfg.Logging.Format, os.Stderr).With("module", "app")
 	if *credentialAction != "" {
@@ -101,7 +133,7 @@ func main() {
 			cliLogger.Error("failed to create support bundle", "error", err)
 			os.Exit(1)
 		}
-		fmt.Printf("LocalBridge support bundle written to %s\n", *supportBundle)
+		fmt.Printf("%s support bundle written to %s\n", activeBrand.AppName, *supportBundle)
 		return
 	}
 	if *checkConfig {
@@ -137,6 +169,19 @@ func main() {
 		cliLogger.Error("LocalBridge did not start", "error", err)
 		os.Exit(1)
 	}
+}
+
+func resolveStartupConfigPath(flagValue string, flagProvided bool, executable string, layout paths.Layout, fileExists func(string) bool) string {
+	if flagProvided {
+		return flagValue
+	}
+	if fileExists == nil {
+		fileExists = regularFileExists
+	}
+	if !layout.Portable && strings.TrimSpace(layout.ConfigFile) != "" && fileExists(layout.ConfigFile) {
+		return layout.ConfigFile
+	}
+	return resolveConfigPath(flagValue, false, executable, fileExists)
 }
 
 func resolveConfigPath(flagValue string, flagProvided bool, executable string, fileExists func(string) bool) string {

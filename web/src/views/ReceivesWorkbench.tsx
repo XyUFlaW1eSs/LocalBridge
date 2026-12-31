@@ -4,6 +4,7 @@ import {
   clearAllReceives,
   deleteReceiveRecord,
   rejectUpload,
+  saveReceiveAs,
 } from '../api/client';
 import { t } from '../i18n/translations';
 import type {
@@ -74,6 +75,18 @@ export function ReceivesWorkbench({
       t(locale, ok ? 'receiveUrlCopied' : 'receiveUrlCopyFailed'),
       ok ? 'success' : 'error'
     );
+  };
+
+  const handleSaveReceiveAs = async (receiveId: string) => {
+    try {
+      const res = await saveReceiveAs(receiveId);
+      if (res.selected) {
+        notify(t(locale, 'receiveSaveAsSuccess', { name: res.receive?.name || '' }), 'success');
+        await refreshAll();
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
   };
 
   const handleClearReceives = () => {
@@ -383,6 +396,14 @@ export function ReceivesWorkbench({
                               <span class="status-pill status-ok">
                                 {t(locale, 'statusCompleted')}
                               </span>
+                              <button
+                                type="button"
+                                class="btn btn-secondary btn-xs"
+                                data-save-as-receive={rec.id}
+                                onClick={() => void handleSaveReceiveAs(rec.id)}
+                              >
+                                {t(locale, 'receiveSaveAsAction')}
+                              </button>
                               <button
                                 type="button"
                                 class="btn btn-icon-subtle btn-danger-icon"

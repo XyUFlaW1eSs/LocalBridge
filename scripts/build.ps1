@@ -1,7 +1,9 @@
 param(
-    [string]$Output = "dist\localbridge.exe",
+    [string]$Output = "dist\prismdock.exe",
     [string]$Version = "dev",
-    [switch]$HideConsole
+    [string]$AppName = "",
+    [switch]$HideConsole,
+    [switch]$SkipService
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,17 +71,29 @@ try {
 
     Invoke-NativeCommand "go vet" { & go vet ./... }
 
-    $ldflagsParts = @("-s", "-w")
-    if ($HideConsole) {
-        $ldflagsParts += "-H=windowsgui"
-    }
+    $commonLdflags = @("-s", "-w")
     if (-not [string]::IsNullOrWhiteSpace($Version) -and $Version -ne "dev") {
-        $ldflagsParts += "-X github.com/XyUFlaW1eSs/LocalBridge/internal/version.Value=$Version"
+        $commonLdflags += "-X github.com/XyUFlaW1eSs/LocalBridge/internal/version.Value=$Version"
     }
-    $ldflags = $ldflagsParts -join " "
+    if (-not [string]::IsNullOrWhiteSpace($AppName)) {
+        $commonLdflags += "-X github.com/XyUFlaW1eSs/LocalBridge/internal/brand.BuildAppName=$AppName"
+    }
 
-    Invoke-NativeCommand "go build" {
-        & go build -buildvcs=false -trimpath -ldflags $ldflags -o $outputPath ./cmd/localbridge
+    $appLdflags = @($commonLdflags)
+    if ($HideConsole) {
+        $appLdflags += "-H=windowsgui"
+    }
+
+    Invoke-NativeCommand "go build (main app)" {
+        & go build -buildvcs=false -trimpath -ldflags ($appLdflags -join " ") -o $outputPath ./cmd/localbridge
+    }
+
+    if (-not $SkipService) {
+        $serviceOutput = Join-Path $outputDirectory "prismdock-service.exe"
+        Invoke-NativeCommand "go build (privilege service)" {
+            & go build -buildvcs=false -trimpath -ldflags ($commonLdflags -join " ") -o $serviceOutput ./cmd/prismdock-service
+        }
+        Write-Host "Built $serviceOutput (service)"
     }
 } finally {
     Pop-Location

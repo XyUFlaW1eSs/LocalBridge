@@ -56,7 +56,7 @@
   - 公开能力页面使用按响应生成的随机 nonce CSP，无内联 `style=` 属性，且严禁内联渲染 HTML/SVG 等主动内容。
 
 ### 1.4 设置持久化与 Windows 原生集成（`internal/modules/settings` & `internal/native`）
-- **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`tray_memory_mode`、`explorer_context_menu`、`auto_accept`、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；默认 `tray_memory_mode` 为 `"delayed_release"` 并开启 `notification_sound`、`send_sound`、`receive_sound`。读取接口返回 `SettingsView`，附带 `has_unsaved_changes` 标记以及动态探测的可用局域网网卡候选列表与基准 URL。
+- **设置模型（`Settings` v1）**：包含 `auto_start`、`minimize_to_tray`、`tray_memory_mode`、`explorer_context_menu`、`auto_accept`、`receive_dir`（可实时修改的文件传输默认保存目录，空值回退系统默认下载目录）、`auto_save_receive_dir`（默认 `true`；关闭时收到局域网或 AirDrop 文件后自动弹出 Windows 原生「另存为」窗口选择路径并原子移动）、`notification_sound`、`send_sound`、`receive_sound`、`lan_address`；默认 `tray_memory_mode` 为 `"delayed_release"` 并开启 `auto_save_receive_dir` 与三项提示音。读取接口返回 `SettingsView`，附带 `has_unsaved_changes`、`default_receive_dir`、`effective_receive_dir` 以及动态探测的可用局域网网卡候选列表与基准 URL；并新增 `POST /api/v1/settings/pick-receive-dir`（原生文件夹选择器）与 `POST /api/v1/files/receives/{id}/save-as`。
   - **`tray_memory_mode` 契约与校验**：合法枚举值为 `"hide"`（仅隐藏窗口，常驻内存）、`"delayed_release"`（默认，隐藏 60 秒后释放 WebView2）与 `"immediate_release"`（隐藏时立即释放）。为兼容历史 `settings.json` 与省略该字段的 JSON 请求，加载或解码时缺失/空字符串会自动归一化为 `"delayed_release"`（`NormalizeTrayMemoryMode`）；若请求体传入非空非法值，HTTP 接口（`PUT /api/v1/settings`、`PUT /api/v1/settings/runtime`）返回 `400 Bad Request`，磁盘文件含非法值时触发损坏恢复并备份原文件；该字段全程支持 `Set`、`Apply`、`ApplyDefaults`、`Discard` 与 `Reset` 事务生命周期。
 - **即时生效与持久化分离**：GUI 中的开关、托盘内存模式、分享地址与“恢复默认”操作会先通过运行时接口立即生效于当前进程与系统集成（不改写 `data/settings.json`），支持随时“放弃未保存更改”回退；点击“保存设置”才以 `0600` 权限原子替换 `data/settings.json` 供下次启动生效。若存在未保存改动且进程优雅退出，原生模块会自动将 HKCU 注册表恢复为上次保存快照；若遭遇异常退出，下次启动加载 `data/settings.json` 时会重新初始化同步一次。
 - **存储韧性**：以 `0600` 权限原子替换 `data/settings.json`；若发现损坏、超大或不支持的未来版本，先将原文件备份至私有诊断文件再原子写入默认值，普通 I/O 错误直接失败。
@@ -97,7 +97,10 @@
 
 | 方法与路径 | 说明 | 认证边界 |
 | --- | --- | --- |
-| `GET /api/v1/system/health` | 返回服务状态、UTC 时间与 `request_id` | 免认证（便于本地探活） |
+| `GET /api/v1/system/health` | 返回服务状态、品牌名、UTC 时间与 `request_id` | 免认证（便于本地探活） |
+| `GET /api/v1/system/brand` | 返回当前生效的解耦品牌元数据（`brand.json` / `ldflags`） | 免认证只读 |
+| `GET /api/v1/system/service` | 查询统一 Windows 权限服务（`PrismDockService`）安装/运行态、启动策略（`auto`/`on_demand`）与托管插件列表 | 仅本机回环或已认证 |
+| `POST /api/v1/system/service/{install\|uninstall\|start\|stop}`、`PUT .../mode` | 注册/卸载/启停统一权限服务或切换启动策略（安装一次后日常免 UAC） | 仅本机回环或已认证 |
 | `GET /api/v1/system/capabilities` | 返回服务版本、传输 `scheme`、叶证书指纹及能力列表 | 启用认证时需 Bearer/Peer Token |
 | `GET /api/v1/system/config` | 返回脱敏后的生效配置 JSON 与来源信息 | 仅本机回环或管理 Token（拒绝 Peer Token） |
 | `GET /api/v1/settings` | 读取当前设置、未保存标记及局域网地址候选（`SettingsView`） | 同上（文件/设置管理边界） |

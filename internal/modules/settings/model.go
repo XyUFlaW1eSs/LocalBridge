@@ -1,7 +1,11 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/network"
 )
@@ -21,6 +25,8 @@ type Settings struct {
 	TrayMemoryMode      string `json:"tray_memory_mode"`
 	ExplorerContextMenu bool   `json:"explorer_context_menu"`
 	AutoAccept          bool   `json:"auto_accept"`
+	ReceiveDir          string `json:"receive_dir"`
+	AutoSaveReceiveDir  bool   `json:"auto_save_receive_dir"`
 	NotificationSound   bool   `json:"notification_sound"`
 	SendSound           bool   `json:"send_sound"`
 	ReceiveSound        bool   `json:"receive_sound"`
@@ -28,10 +34,12 @@ type Settings struct {
 }
 
 // SettingsView combines persisted settings with the current, non-persisted
-// network candidates used by the desktop GUI.
+// network candidates and resolved directory paths used by the desktop GUI.
 type SettingsView struct {
 	Settings
 	HasUnsavedChanges    bool                `json:"has_unsaved_changes"`
+	DefaultReceiveDir    string              `json:"default_receive_dir,omitempty"`
+	EffectiveReceiveDir  string              `json:"effective_receive_dir,omitempty"`
 	ConfiguredLANAddress string              `json:"configured_lan_address"`
 	EffectiveLANAddress  string              `json:"effective_lan_address,omitempty"`
 	LANAddressCandidates []network.Candidate `json:"lan_address_candidates"`
@@ -44,11 +52,12 @@ type SettingsView struct {
 
 func Defaults() Settings {
 	return Settings{
-		Version:           version,
-		TrayMemoryMode:    TrayMemoryModeDelayedRelease,
-		NotificationSound: true,
-		SendSound:         true,
-		ReceiveSound:      true,
+		Version:            version,
+		TrayMemoryMode:     TrayMemoryModeDelayedRelease,
+		AutoSaveReceiveDir: true,
+		NotificationSound:  true,
+		SendSound:          true,
+		ReceiveSound:       true,
 	}
 }
 
@@ -64,4 +73,32 @@ func NormalizeTrayMemoryMode(mode string) (string, error) {
 	default:
 		return "", fmt.Errorf("invalid tray_memory_mode: %q", mode)
 	}
+}
+
+// ValidateReceiveDir normalizes and validates a user-configured receive directory.
+// Empty string clears the override and reverts to the default receive directory.
+func ValidateReceiveDir(dir string) (string, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return "", errors.New("receive_dir contains null byte")
+	}
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
+		return "", errors.New("receive_dir must be a local path, not a UNC network path")
+	}
+	cleaned := filepath.Clean(trimmed)
+	if !filepath.IsAbs(cleaned) {
+		return "", errors.New("receive_dir must be an absolute directory path")
+	}
+	if info, err := os.Lstat(cleaned); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("receive_dir must not be a symbolic link")
+		}
+		if !info.IsDir() {
+			return "", errors.New("receive_dir points to an existing file, not a directory")
+		}
+	}
+	return cleaned, nil
 }

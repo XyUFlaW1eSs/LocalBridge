@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ import (
 	syncModule "github.com/XyUFlaW1eSs/LocalBridge/internal/modules/sync"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/native"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/network"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/paths"
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/privservice"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/syncstore"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/version"
@@ -53,6 +56,9 @@ type Options struct {
 	ConfigPath               string
 	Executable               string
 	Protector                credentials.Protector
+	PrivController           privservice.Controller
+	FolderPicker             settingsModule.FolderPickerFunc
+	SaveAsPrompter           fileModule.SaveAsPrompter
 	AirDropPipe              airdropModule.PipeClient
 	AirDropRestorer          airdropModule.Restorer
 	AirDropEngine            airdropModule.EngineRunner
@@ -110,6 +116,32 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	enabledModules = append(enabledModules, "settings")
 	addressResolver := network.NewResolver(cfg.Server.Host, nil)
 	settings.SetNetworkResolver(addressResolver, serverScheme(cfg), cfg.Server.Port)
+	folderPicker := options.FolderPicker
+	if folderPicker == nil {
+		folderPicker = native.PickFolder
+	}
+	defaultReceiveDir := cfg.Files.ReceiveDir
+	settings.SetReceiveDirConfig(defaultReceiveDir, folderPicker)
+	saveAsPrompter := options.SaveAsPrompter
+	if saveAsPrompter == nil {
+		saveAsPrompter = func(defaultDir, fileName string) (string, bool, error) {
+			return native.PickSaveFile("保存接收的文件", defaultDir, fileName)
+		}
+	}
+	effectiveReceiveDir := settings.EffectiveReceiveDir()
+	if effectiveReceiveDir != "" {
+		cfg.Files.ReceiveDir = effectiveReceiveDir
+	}
+	privCtrl := options.PrivController
+	if privCtrl == nil {
+		privCtrl = privservice.NewClient(options.Executable)
+	}
+	privMod := privservice.NewModule(privCtrl, log.With("module", "privservice"))
+	if err := manager.Register(privMod); err != nil {
+		return nil, err
+	}
+	enabledModules = append(enabledModules, "privservice")
+
 	var files *fileModule.Module
 	if cfg.Files.Enabled {
 		files, err = fileModule.NewWithBus(cfg.Files, bus, log.With("module", "files"))
@@ -121,6 +153,8 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		}
 		enabledModules = append(enabledModules, "files")
 		files.SetAutoAcceptProvider(func() bool { return settings.Store().Get().AutoAccept })
+		files.SetAutoSaveReceiveProvider(func() bool { return settings.Store().Get().AutoSaveReceiveDir })
+		files.SetSaveAsPrompter(saveAsPrompter)
 		files.SetPublicBaseURLProvider(func() string {
 			resolution, err := addressResolver.Resolve(settings.Store().Get().LANAddress, serverScheme(cfg), cfg.Server.Port)
 			if err != nil {
@@ -173,8 +207,23 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 			_, err := pluginsMod.Store().UpdateConfig("airdrop", patch)
 			return err
 		},
-		AutoAcceptProvider: func() bool { return settings.Store().Get().AutoAccept },
+		AutoAcceptProvider:         func() bool { return settings.Store().Get().AutoAccept },
+		AutoSaveReceiveDirProvider: func() bool { return settings.Store().Get().AutoSaveReceiveDir },
+		SaveAsPrompter:             saveAsPrompter,
 	}, log.With("module", "airdrop"))
+	settings.Store().AddListener(func(updated settingsModule.Settings) {
+		targetDir := strings.TrimSpace(updated.ReceiveDir)
+		if targetDir == "" {
+			targetDir = defaultReceiveDir
+		}
+		if targetDir == "" {
+			return
+		}
+		if files != nil {
+			_ = files.SetReceiveDir(targetDir)
+		}
+		_ = airdropMod.SetReceiveDir(targetDir)
+	})
 	var procbridgeInitialEnabled bool
 	var procbridgeInitialCfg procbridgeModule.PluginConfig
 	if rec, ok := pluginsMod.Store().Get("procbridge"); ok {
@@ -183,11 +232,29 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	} else {
 		procbridgeInitialCfg = procbridgeModule.DefaultPluginConfig()
 	}
+	unifiedProcBridgeDataDir := ""
+	if settingsDir := filepath.Dir(cfg.Settings.StorePath); settingsDir != "" && filepath.IsAbs(settingsDir) {
+		profileRoot := settingsDir
+		if strings.EqualFold(filepath.Base(settingsDir), "data") {
+			profileRoot = filepath.Dir(settingsDir)
+		}
+		unifiedProcBridgeDataDir = filepath.Join(profileRoot, "plugins", "procbridge")
+		if userCfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(userCfgDir) != "" {
+			paths.MigratePluginFiles(
+				filepath.Join(userCfgDir, "ProcBridge"),
+				unifiedProcBridgeDataDir,
+				"config.json",
+				[]string{"config.json", "api.token"},
+			)
+		}
+	}
 	procbridgeMod := procbridgeModule.New(procbridgeModule.Options{
-		Enabled:    procbridgeInitialEnabled,
-		Config:     procbridgeInitialCfg,
-		Executable: options.Executable,
-		Client:     options.ProcBridgeClient,
+		Enabled:        procbridgeInitialEnabled,
+		Config:         procbridgeInitialCfg,
+		Executable:     options.Executable,
+		UnifiedDataDir: unifiedProcBridgeDataDir,
+		PrivController: privCtrl,
+		Client:         options.ProcBridgeClient,
 	}, log.With("module", "procbridge"))
 
 	pluginsMod.Store().SetConfigValidator(func(id string, raw map[string]any) (map[string]any, error) {
@@ -222,11 +289,12 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 	runtimeMgr := options.AirDropRuntimeManager
 	if runtimeMgr == nil {
 		runtimeMgr = newAirDropRuntimeAdapter(airdropRuntimeAdapterConfig{
-			Executable: options.Executable,
-			DataDir:    filepath.Dir(cfg.Settings.StorePath),
-			AppVersion: version.Value,
-			AirDrop:    airdropMod,
-			Plugins:    pluginsMod,
+			Executable:     options.Executable,
+			DataDir:        filepath.Dir(cfg.Settings.StorePath),
+			AppVersion:     version.Value,
+			AirDrop:        airdropMod,
+			Plugins:        pluginsMod,
+			PrivController: privCtrl,
 		})
 	}
 	pluginsMod.RegisterRuntimeManager(runtimeMgr)

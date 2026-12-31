@@ -6,7 +6,8 @@ param(
     [string]$AppleIDOverrideDir = "",
     [string]$ProcBridgePluginZip = "",
     [string]$ReleaseBaseUrl = "",
-    [switch]$LiteOnly
+    [switch]$LiteOnly,
+    [switch]$SkipSetup
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,9 +50,22 @@ function Assert-SafeVersionComponent {
     }
 }
 
-$Version = Resolve-EnvFallback -ExplicitValue $Version -EnvNames @("LOCALBRIDGE_VERSION", "VERSION")
+# Load decoupled brand metadata from root brand.json
+$brandFile = Join-Path $repositoryRoot "brand.json"
+$brandId = "prismdock"
+$brandAppName = "PrismDock"
+if (Test-Path -LiteralPath $brandFile -PathType Leaf) {
+    $brandJson = Get-Content -LiteralPath $brandFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($brandJson.id) { $brandId = "$($brandJson.id)".Trim().ToLowerInvariant() }
+    if ($brandJson.app_name) { $brandAppName = "$($brandJson.app_name)".Trim() }
+}
+Assert-SafeVersionComponent -Value $brandId -Label "BrandID"
+$mainExeName = "$brandId.exe"
+$serviceExeName = "prismdock-service.exe"
+
+$Version = Resolve-EnvFallback -ExplicitValue $Version -EnvNames @("PRISMDOCK_VERSION", "LOCALBRIDGE_VERSION", "VERSION")
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    throw "Version is required. Set environment variable LOCALBRIDGE_VERSION (or VERSION), or pass -Version <version>."
+    throw "Version is required. Set environment variable PRISMDOCK_VERSION / LOCALBRIDGE_VERSION (or VERSION), or pass -Version <version>."
 }
 Assert-SafeVersionComponent -Value $Version -Label "Version"
 
@@ -69,7 +83,6 @@ if ($hasRuntimeSource -and $hasPluginZip) {
 
 $buildFullAndManifest = -not $LiteOnly.IsPresent
 if ($buildFullAndManifest -and -not $hasRuntimeSource -and -not $hasPluginZip) {
-    # Auto-discover an existing AirDrop plugin archive in dist/ when no source is explicitly configured.
     $discoveredZip = $null
     if (Test-Path -LiteralPath $distRoot -PathType Container) {
         if (-not [string]::IsNullOrWhiteSpace($AirDropRuntimeVersion)) {
@@ -93,7 +106,7 @@ if ($buildFullAndManifest -and -not $hasRuntimeSource -and -not $hasPluginZip) {
         }
         Write-Host "Auto-discovered AirDrop plugin archive: $AirDropPluginZip"
     } else {
-        throw "Full release requires plugin runtime input, but neither AirDropRuntimeSource nor AirDropPluginZip was provided (and no localbridge-plugin-airdrop-*-win-x64.zip was found in dist/). Set LOCALBRIDGE_AIRDROP_RUNTIME_SOURCE (or LOCALBRIDGE_AIRDROP_PLUGIN_ZIP), pass -AirDropRuntimeSource / -AirDropPluginZip, or pass -LiteOnly to build only the Lite package."
+        throw "Full release requires plugin runtime input, but neither AirDropRuntimeSource nor AirDropPluginZip was provided (and no localbridge-plugin-airdrop-*-win-x64.zip was found in dist/)."
     }
 }
 
@@ -111,7 +124,7 @@ if ($buildFullAndManifest) {
     }
 }
 
-$releaseName = "localbridge-$Version"
+$releaseName = "$brandId-$Version"
 $archiveName = "$releaseName.zip"
 $checksumName = "$archiveName.sha256"
 $releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $distRoot $releaseName))
@@ -201,6 +214,60 @@ function Expand-ZipSafely {
     }
 }
 
+function New-SetupInstaller {
+    param(
+        [Parameter(Mandatory = $true)][string]$StubExePath,
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$Variant,
+        [Parameter(Mandatory = $true)][string]$OutputExePath
+    )
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $stubBytes = (Get-Item -LiteralPath $StubExePath).Length
+    $tempPayloadZip = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), "prismdock-setup-payload-$Variant-$([guid]::NewGuid().ToString('N')).zip")
+    try {
+        [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $SourceDir,
+            $tempPayloadZip,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+        )
+        # Inject setup-meta.json into payload zip so the self-extracting installer knows stub size & metadata.
+        $metaObj = [ordered]@{
+            app_name    = $brandAppName
+            brand_id    = $brandId
+            version     = $Version
+            variant     = $Variant
+            main_exe    = $mainExeName
+            service_exe = $serviceExeName
+            stub_bytes  = [int64]$stubBytes
+        }
+        $metaJson = $metaObj | ConvertTo-Json -Depth 4
+        $zip = [System.IO.Compression.ZipFile]::Open($tempPayloadZip, [System.IO.Compression.ZipArchiveMode]::Update)
+        try {
+            $entry = $zip.CreateEntry("setup-meta.json")
+            $writer = New-Object System.IO.StreamWriter($entry.Open(), (New-Object System.Text.UTF8Encoding $false))
+            $writer.Write($metaJson)
+            $writer.Dispose()
+        } finally {
+            $zip.Dispose()
+        }
+
+        $outStream = [System.IO.File]::Open($OutputExePath, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+        try {
+            $stubStream = [System.IO.File]::OpenRead($StubExePath)
+            try { $stubStream.CopyTo($outStream) } finally { $stubStream.Dispose() }
+            $zipStream = [System.IO.File]::OpenRead($tempPayloadZip)
+            try { $zipStream.CopyTo($outStream) } finally { $zipStream.Dispose() }
+        } finally {
+            $outStream.Dispose()
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tempPayloadZip) {
+            Remove-Item -LiteralPath $tempPayloadZip -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 if (-not (Test-Path -LiteralPath $distRoot -PathType Container)) {
     New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
 }
@@ -212,13 +279,34 @@ $checksum = Remove-CleanDistFile -FilePath $checksum -ExpectedLeaf $checksumName
 New-Item -ItemType Directory -Path $releaseRoot | Out-Null
 
 $buildScript = Join-Path $scriptRoot "build.ps1"
-$releaseExecutable = Join-Path $releaseRoot "localbridge.exe"
+$releaseExecutable = Join-Path $releaseRoot $mainExeName
 & $buildScript -Output $releaseExecutable -Version $Version -HideConsole
 if (-not (Test-Path -LiteralPath $releaseExecutable -PathType Leaf)) {
     throw "Release executable was not created: $releaseExecutable"
 }
+$serviceExecutable = Join-Path $releaseRoot $serviceExeName
+if (-not (Test-Path -LiteralPath $serviceExecutable -PathType Leaf)) {
+    throw "Release privilege service executable was not created: $serviceExecutable"
+}
+
+# Build pure-Go graphical Setup stub once
+$setupStubPath = $null
+if (-not $SkipSetup) {
+    $setupStubPath = Join-Path $distRoot "$brandId-setup-stub.exe"
+    $setupLdflags = "-s -w -H=windowsgui -X github.com/XyUFlaW1eSs/LocalBridge/internal/version.Value=$Version"
+    Push-Location $repositoryRoot
+    try {
+        & go build -buildvcs=false -trimpath -ldflags $setupLdflags -o $setupStubPath ./cmd/prismdock-setup
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to compile prismdock-setup stub."
+        }
+    } finally {
+        Pop-Location
+    }
+}
 
 $packageFiles = @(
+    @{ Source = (Join-Path $repositoryRoot "brand.json"); Destination = (Join-Path $releaseRoot "brand.json") },
     @{ Source = (Join-Path $repositoryRoot "configs\config.release.yaml"); Destination = (Join-Path $releaseRoot "config.yaml") },
     @{ Source = (Join-Path $repositoryRoot "configs\config.example.yaml"); Destination = (Join-Path $releaseRoot "config.example.yaml") },
     @{ Source = (Join-Path $repositoryRoot "README.md"); Destination = (Join-Path $releaseRoot "README.md") },
@@ -257,10 +345,12 @@ foreach ($shortcutFile in $shortcutFiles) {
 }
 
 $allowedFiles = @(
+    "brand.json",
     "config.yaml",
     "config.example.yaml",
     "LICENSE",
-    "localbridge.exe",
+    $mainExeName,
+    $serviceExeName,
     "README.md",
     "README.zh-CN.md",
     "scripts/run.ps1"
@@ -291,6 +381,16 @@ $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvar
 Write-Host "Release directory (Lite): $releaseRoot"
 Write-Host "Release archive (Lite):   $archive"
 Write-Host "SHA-256 file (Lite):      $checksum"
+
+if (-not $SkipSetup -and $null -ne $setupStubPath) {
+    $liteSetupName = "$brandAppName-Setup-$Version-lite-win-x64.exe"
+    $liteSetupPath = Remove-CleanDistFile -FilePath (Join-Path $distRoot $liteSetupName) -ExpectedLeaf $liteSetupName
+    $liteSetupSha = Remove-CleanDistFile -FilePath (Join-Path $distRoot "$liteSetupName.sha256") -ExpectedLeaf "$liteSetupName.sha256"
+    New-SetupInstaller -StubExePath $setupStubPath -SourceDir $releaseRoot -Variant "lite" -OutputExePath $liteSetupPath
+    $liteSetupHash = (Get-FileHash -LiteralPath $liteSetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$liteSetupHash  $liteSetupName" | Set-Content -LiteralPath $liteSetupSha -Encoding ascii
+    Write-Host "Setup installer (Lite):   $liteSetupPath"
+}
 
 if ($buildFullAndManifest) {
     $pluginAssetName = "localbridge-plugin-airdrop-$effectiveRuntimeVersion-win-x64.zip"
@@ -350,7 +450,7 @@ if ($buildFullAndManifest) {
     $pluginHash = (Get-FileHash -LiteralPath $pluginAssetPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $pluginSize = (Get-Item -LiteralPath $pluginAssetPath).Length
 
-    $fullName = "localbridge-$Version-full"
+    $fullName = "$brandId-$Version-full"
     $fullArchiveName = "$fullName.zip"
     $fullChecksumName = "$fullArchiveName.sha256"
     $fullRoot = Remove-CleanDistDirectory -DirPath (Join-Path $distRoot $fullName) -ExpectedLeaf $fullName
@@ -358,7 +458,6 @@ if ($buildFullAndManifest) {
     $fullChecksum = Remove-CleanDistFile -FilePath (Join-Path $distRoot $fullChecksumName) -ExpectedLeaf $fullChecksumName
 
     New-Item -ItemType Directory -Path $fullRoot | Out-Null
-    # Copy every file and subdirectory from the Lite release into Full (do NOT use -LiteralPath with '*').
     foreach ($liteItem in @(Get-ChildItem -LiteralPath $releaseRoot -Force)) {
         Copy-Item -LiteralPath $liteItem.FullName -Destination (Join-Path $fullRoot $liteItem.Name) -Recurse -Force
     }
@@ -367,8 +466,22 @@ if ($buildFullAndManifest) {
     New-Item -ItemType Directory -Path $airdropDest -Force | Out-Null
     Expand-ZipSafely -ZipPath $pluginAssetPath -DestDir $airdropDest
 
-    # Optional ProcBridge plugin archive bundling (auto-discovered in dist/ if not explicitly passed)
+    # Bundle ProcBridge (PrismFlow) plugin archive (auto-build or auto-discover in dist/)
     $pbZipPath = Resolve-EnvFallback -ExplicitValue $ProcBridgePluginZip -EnvNames @("LOCALBRIDGE_PROCBRIDGE_PLUGIN_ZIP", "PROCBRIDGE_PLUGIN_ZIP")
+    if ([string]::IsNullOrWhiteSpace($pbZipPath)) {
+        $pbPkgScript = Join-Path $repositoryRoot "plugins\ProcBridge\scripts\package.ps1"
+        if (Test-Path -LiteralPath $pbPkgScript -PathType Leaf) {
+            & $pbPkgScript -Version $Version
+            $builtPBZip = Join-Path $repositoryRoot "plugins\ProcBridge\dist\localbridge-plugin-procbridge-$Version-win-x64.zip"
+            if (Test-Path -LiteralPath $builtPBZip -PathType Leaf) {
+                $targetPBZip = Join-Path $distRoot (Split-Path -Leaf $builtPBZip)
+                Copy-Item -LiteralPath $builtPBZip -Destination $targetPBZip -Force
+                $pbSha = (Get-FileHash -LiteralPath $targetPBZip -Algorithm SHA256).Hash.ToLowerInvariant()
+                "$pbSha  $(Split-Path -Leaf $targetPBZip)" | Set-Content -LiteralPath "$targetPBZip.sha256" -Encoding ascii
+                $pbZipPath = $targetPBZip
+            }
+        }
+    }
     if ([string]::IsNullOrWhiteSpace($pbZipPath) -and (Test-Path -LiteralPath $distRoot -PathType Container)) {
         $discoveredPB = Get-ChildItem -LiteralPath $distRoot -Filter "localbridge-plugin-procbridge-*-win-x64.zip" -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTimeUtc -Descending |
@@ -391,13 +504,13 @@ if ($buildFullAndManifest) {
         }
         $pbManifestEntry = [ordered]@{
             id              = "procbridge"
-            name            = "ProcBridge"
-            display_name    = "ProcBridge"
+            name            = "PrismFlow"
+            display_name    = "PrismFlow"
             category        = "network"
             description     = "Lightweight Windows per-process transparent proxy (WinDivert + Fake-IP DNS + SNI) for Clash without TUN mode."
             runtime_kind    = "sidecar_binary"
             version         = $pbVer
-            min_app_version = "0.3.0"
+            min_app_version = "0.4.0"
             asset_name      = $pbItem.Name
             download_url    = "$effectiveReleaseBaseUrl/$($pbItem.Name)"
             size_bytes      = [int64]$pbItem.Length
@@ -414,11 +527,10 @@ if ($buildFullAndManifest) {
     }
     Copy-Item -LiteralPath $pluginNotices -Destination (Join-Path $fullRoot "THIRD_PARTY_NOTICES.md") -Force
 
-    # Validate that Full contains the entire Lite payload (including localbridge.exe) AND all bundled plugins.
     foreach ($coreFile in $allowedFiles) {
         $corePath = Join-Path $fullRoot ($coreFile.Replace('/', [System.IO.Path]::DirectorySeparatorChar))
         if (-not (Test-Path -LiteralPath $corePath -PathType Leaf)) {
-            throw "Full release validation failed; missing core LocalBridge file: $coreFile"
+            throw "Full release validation failed; missing core file: $coreFile"
         }
     }
     foreach ($marker in @(
@@ -458,6 +570,16 @@ if ($buildFullAndManifest) {
     }
     $fullHash = (Get-FileHash -LiteralPath $fullArchive -Algorithm SHA256).Hash.ToLowerInvariant()
     "$fullHash  $fullArchiveName" | Set-Content -LiteralPath $fullChecksum -Encoding ascii
+
+    if (-not $SkipSetup -and $null -ne $setupStubPath) {
+        $fullSetupName = "$brandAppName-Setup-$Version-full-win-x64.exe"
+        $fullSetupPath = Remove-CleanDistFile -FilePath (Join-Path $distRoot $fullSetupName) -ExpectedLeaf $fullSetupName
+        $fullSetupSha = Remove-CleanDistFile -FilePath (Join-Path $distRoot "$fullSetupName.sha256") -ExpectedLeaf "$fullSetupName.sha256"
+        New-SetupInstaller -StubExePath $setupStubPath -SourceDir $fullRoot -Variant "full" -OutputExePath $fullSetupPath
+        $fullSetupHash = (Get-FileHash -LiteralPath $fullSetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$fullSetupHash  $fullSetupName" | Set-Content -LiteralPath $fullSetupSha -Encoding ascii
+        Write-Host "Setup installer (Full):   $fullSetupPath"
+    }
 
     $manifestLeaf = "plugins-manifest.json"
     $manifestPath = Remove-CleanDistFile -FilePath (Join-Path $distRoot $manifestLeaf) -ExpectedLeaf $manifestLeaf
@@ -499,4 +621,8 @@ if ($buildFullAndManifest) {
     Write-Host "Plugin archive:           $pluginAssetPath"
     Write-Host "Plugin SHA-256:           $pluginChecksumPath"
     Write-Host "Plugins manifest:         $manifestPath"
+}
+
+if ($null -ne $setupStubPath -and (Test-Path -LiteralPath $setupStubPath)) {
+    Remove-Item -LiteralPath $setupStubPath -Force -ErrorAction SilentlyContinue
 }

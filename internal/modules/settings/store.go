@@ -176,7 +176,12 @@ func (s *Store) commit(value Settings, persist bool) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	validatedDir, err := ValidateReceiveDir(value.ReceiveDir)
+	if err != nil {
+		return Settings{}, err
+	}
 	value.TrayMemoryMode = normalizedMode
+	value.ReceiveDir = validatedDir
 	value.Version = version
 	s.mu.Lock()
 	previous := s.value
@@ -268,7 +273,7 @@ func (s *Store) load() error {
 	if len(data) > maxStoreBytes {
 		return s.recoverInvalid("oversized", nil)
 	}
-	var value Settings
+	value := Settings{AutoSaveReceiveDir: true}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return s.recoverInvalid("malformed", data)
 	}
@@ -279,7 +284,12 @@ func (s *Store) load() error {
 	if err != nil {
 		return s.recoverInvalid("invalid_tray_memory_mode", data)
 	}
+	validatedDir, err := ValidateReceiveDir(value.ReceiveDir)
+	if err != nil {
+		return s.recoverInvalid("invalid_receive_dir", data)
+	}
 	value.TrayMemoryMode = normalizedMode
+	value.ReceiveDir = validatedDir
 	s.value = value
 	s.saved = value
 	return nil

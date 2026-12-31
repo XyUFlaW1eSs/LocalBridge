@@ -11,6 +11,46 @@ export type RouteHash =
 export type ConnectionState = 'connecting' | 'connected' | 'error';
 export type TrayMemoryMode = 'hide' | 'delayed_release' | 'immediate_release';
 export type PluginSortMode = 'custom' | 'usage' | 'added_at' | 'updated_at';
+export type ServiceStartupMode = 'auto' | 'on_demand';
+
+export interface BrandInfo {
+  id: string;
+  app_name: string;
+  display_name_zh: string;
+  display_name_en: string;
+  tagline_zh?: string;
+  tagline_en?: string;
+  data_dir_name: string;
+  autostart_key: string;
+  context_menu_key: string;
+  service_name: string;
+  service_display_name: string;
+  service_pipe_name: string;
+  publisher: string;
+}
+
+export interface ManagedPluginInfo {
+  plugin_id: string;
+  running: boolean;
+  pid?: number;
+  started_at?: string;
+  last_error?: string;
+}
+
+export interface PrivilegeServiceStatus {
+  supported: boolean;
+  binary_available: boolean;
+  installed: boolean;
+  running: boolean;
+  connected: boolean;
+  service_name: string;
+  startup_mode: ServiceStartupMode;
+  version?: string;
+  pid?: number;
+  uptime_seconds?: number;
+  managed_plugins: ManagedPluginInfo[];
+  last_error?: string;
+}
 
 export const DEFAULT_TRAY_MEMORY_MODE: TrayMemoryMode = 'delayed_release';
 
@@ -107,6 +147,8 @@ export interface SettingsPayload {
   tray_memory_mode: TrayMemoryMode;
   explorer_context_menu: boolean;
   auto_accept: boolean;
+  receive_dir: string;
+  auto_save_receive_dir: boolean;
   notification_sound: boolean;
   send_sound: boolean;
   receive_sound: boolean;
@@ -115,6 +157,8 @@ export interface SettingsPayload {
 
 export interface SettingsView extends SettingsPayload {
   has_unsaved_changes: boolean;
+  default_receive_dir?: string;
+  effective_receive_dir?: string;
   configured_lan_address: string;
   effective_lan_address?: string;
   lan_address_candidates: NetworkCandidate[];

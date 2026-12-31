@@ -13,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 	webview2 "github.com/jchv/go-webview2"
 	"golang.org/x/sys/windows"
 )
@@ -295,7 +296,7 @@ func (h *windowsHost) createWebViewWithRetry() webview2.WebView {
 			AutoFocus: true,
 			DataPath:  att.path,
 			WindowOptions: webview2.WindowOptions{
-				Title:  "LocalBridge",
+				Title:  brand.Current().AppName,
 				Width:  1320,
 				Height: 840,
 				IconId: appIconResourceID,

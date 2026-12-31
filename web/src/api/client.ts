@@ -2,12 +2,14 @@ import type {
   AirDropRestoreResult,
   AirDropStatus,
   AirDropTransfer,
+  BrandInfo,
   ClipboardStatusResponse,
   MarketSettings,
   PluginCatalogResponse,
   PluginItem,
   PluginRuntimeStatus,
   PluginSortMode,
+  PrivilegeServiceStatus,
   ProcBridgeProcess,
   ProcBridgeRule,
   ProcBridgeStatus,
@@ -17,6 +19,7 @@ import type {
   QRPayload,
   ReceiveRecord,
   ReceiverInfo,
+  ServiceStartupMode,
   SettingsPayload,
   SettingsView,
   ShareItem,
@@ -54,6 +57,58 @@ export async function apiFetch<T = unknown>(path: string, options: RequestInit =
     throw new ApiError(msg, response.status, requestId, code);
   }
   return body as T;
+}
+
+export function fetchBrand(): Promise<BrandInfo> {
+  return apiFetch('/api/v1/system/brand');
+}
+
+export function fetchPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service');
+}
+
+export function installPrivilegeService(
+  startupMode: ServiceStartupMode
+): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ startup_mode: startupMode }),
+  });
+}
+
+export function uninstallPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/uninstall', { method: 'POST' });
+}
+
+export function startPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/start', { method: 'POST' });
+}
+
+export function stopPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/stop', { method: 'POST' });
+}
+
+export function setPrivilegeServiceMode(
+  startupMode: ServiceStartupMode
+): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/mode', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ startup_mode: startupMode }),
+  });
+}
+
+export function pickReceiveDir(): Promise<{ selected: boolean; path: string }> {
+  return apiFetch('/api/v1/settings/pick-receive-dir', { method: 'POST' });
+}
+
+export function saveReceiveAs(
+  receiveId: string
+): Promise<{ selected: boolean; receive: ReceiveRecord }> {
+  return apiFetch(`/api/v1/files/receives/${encodeURIComponent(receiveId)}/save-as`, {
+    method: 'POST',
+  });
 }
 
 export function fetchShares(): Promise<{ shares: ShareItem[] }> {
