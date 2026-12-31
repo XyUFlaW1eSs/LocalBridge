@@ -11,6 +11,8 @@ import type {
   ProcBridgeProcess,
   ProcBridgeRule,
   ProcBridgeStatus,
+  ProcBridgeTrafficLogConfig,
+  ProcBridgeTrafficSummary,
   ProcBridgeUpstream,
   QRPayload,
   ReceiveRecord,
@@ -703,4 +705,18 @@ export function testProcBridgeUpstream(id: string): Promise<{ ok: boolean; laten
 
 export function fetchProcBridgeProcesses(): Promise<{ processes: ProcBridgeProcess[] }> {
   return apiFetch('/api/v1/procbridge/processes');
+}
+
+export function fetchProcBridgeTraffic(): Promise<ProcBridgeTrafficSummary> {
+  return apiFetch('/api/v1/procbridge/traffic');
+}
+
+export function updateProcBridgeTrafficConfig(
+  cfg: ProcBridgeTrafficLogConfig
+): Promise<ProcBridgeTrafficSummary> {
+  return apiFetch('/api/v1/procbridge/traffic/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
+  });
 }

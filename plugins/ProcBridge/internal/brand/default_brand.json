@@ -1,8 +1,8 @@
 {
   "id": "procbridge",
-  "app_name": "ProcBridge",
-  "display_name_zh": "ProcBridge 进程代理",
-  "display_name_en": "ProcBridge Process Proxy",
+  "app_name": "PrismFlow",
+  "display_name_zh": "PrismFlow 进程代理",
+  "display_name_en": "PrismFlow Process Proxy",
   "description_zh": "轻量级 Windows 进程级透明代理工具，无需开启 TUN 即可将指定进程精准转发至 Clash。",
   "description_en": "Lightweight Windows per-process transparent proxy that routes selected processes to Clash without TUN mode.",
   "autostart_key": "ProcBridge",

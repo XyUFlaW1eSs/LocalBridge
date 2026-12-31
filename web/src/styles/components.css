@@ -3260,3 +3260,123 @@
   justify-content: space-between;
   text-align: left;
 }
+
+/* Process-grouped connection tree */
+.pb-conn-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface-subtle);
+  flex-wrap: wrap;
+}
+
+.pb-conn-summary-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.pb-traffic-up {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-traffic-down {
+  color: var(--ok);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-tree-group {
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+  background: var(--glass-card-bg);
+}
+
+.pb-tree-header {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.14s ease;
+}
+
+.pb-tree-header:hover {
+  background: var(--surface-subtle);
+}
+
+.pb-tree-chevron {
+  display: inline-flex;
+  width: 16px;
+  justify-content: center;
+  color: var(--ink-muted);
+  transition: transform 0.16s ease;
+  font-size: 11px;
+}
+
+.pb-tree-chevron.open {
+  transform: rotate(90deg);
+}
+
+.pb-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px 10px 26px;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface-subtle);
+}
+
+.pb-tree-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border-left: 2px solid var(--hairline-strong);
+  flex-wrap: wrap;
+}
+
+.pb-tree-child-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pb-conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ink-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.pb-conn-dot.active {
+  background: var(--ok);
+  opacity: 1;
+}
+
+.pb-traffic-log-procs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}

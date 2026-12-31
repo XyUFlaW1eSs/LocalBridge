@@ -409,11 +409,10 @@ export function Icon({ name, className }: IconProps) {
     case 'procbridge':
       return (
         <svg class={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="5" cy="6" r="2.5" />
-          <circle cx="5" cy="18" r="2.5" />
-          <circle cx="19" cy="12" r="2.5" />
-          <path d="M7.5 6h3.5a3 3 0 0 1 3 3v0a3 3 0 0 0 2.5 3" />
-          <path d="M7.5 18h3.5a3 3 0 0 0 3-3v0a3 3 0 0 1 2.5-3" />
+          <path d="M12 4 4.5 18.5h15L12 4z" />
+          <path d="M2 10.5 8.2 12" />
+          <path d="m15.8 11.8 6.2 1.8" />
+          <path d="m16.4 13.8 5.6 3.4" opacity="0.55" />
         </svg>
       );
   }

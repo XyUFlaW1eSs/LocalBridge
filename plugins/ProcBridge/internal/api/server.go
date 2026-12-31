@@ -112,6 +112,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/upstreams/{id}/test", s.requireAuth(s.handleTestUpstream))
 	s.mux.HandleFunc("GET /api/v1/processes", s.requireAuth(s.handleListProcesses))
 	s.mux.HandleFunc("GET /api/v1/connections", s.requireAuth(s.handleListConnections))
+	s.mux.HandleFunc("GET /api/v1/traffic/summary", s.requireAuth(s.handleTrafficSummary))
+	s.mux.HandleFunc("PUT /api/v1/traffic/config", s.requireAuth(s.handlePutTrafficConfig))
 	s.mux.HandleFunc("GET /api/v1/events", s.requireAuth(s.handleEvents))
 	s.mux.HandleFunc("POST /api/v1/token/rotate", s.requireAuth(s.handleRotateToken))
 
@@ -521,6 +523,26 @@ func (s *Server) handleListProcesses(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleListConnections(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"connections": s.engine.Connections()})
+}
+
+func (s *Server) handleTrafficSummary(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.TrafficSummary())
+}
+
+func (s *Server) handlePutTrafficConfig(w http.ResponseWriter, r *http.Request) {
+	var next config.TrafficLogConfig
+	if err := decodeJSON(w, r, &next); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cfg := s.store.Get()
+	cfg.TrafficLog = next
+	if err := s.store.Save(cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, sanitizeErrText(err.Error()))
+		return
+	}
+	_ = s.engine.Reload(s.store.Get())
+	writeJSON(w, http.StatusOK, s.engine.TrafficSummary())
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

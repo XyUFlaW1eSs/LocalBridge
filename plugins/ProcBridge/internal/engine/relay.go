@@ -57,12 +57,26 @@ type ConnectionSnapshot struct {
 
 type UpstreamLookupFunc func(id string) (config.Upstream, bool)
 
+type countingWriter struct {
+	w       io.Writer
+	onBytes func(n int64)
+}
+
+func (cw *countingWriter) Write(p []byte) (int, error) {
+	n, err := cw.w.Write(p)
+	if n > 0 && cw.onBytes != nil {
+		cw.onBytes(int64(n))
+	}
+	return n, err
+}
+
 // TCPRelay accepts NAT-redirected local TCP streams, resolves Fake-IP / SNI domains,
 // and relays traffic to the configured SOCKS5/HTTP upstream.
 type TCPRelay struct {
 	socks    *SOCKS5Client
 	fakeIP   *FakeIPPool
 	lookupUp UpstreamLookupFunc
+	traffic  *TrafficTracker
 	logger   *slog.Logger
 
 	mu         sync.RWMutex
@@ -119,6 +133,12 @@ func (r *TCPRelay) SetOnChange(fn func()) {
 func (r *TCPRelay) SetFakeIP(pool *FakeIPPool) {
 	r.mu.Lock()
 	r.fakeIP = pool
+	r.mu.Unlock()
+}
+
+func (r *TCPRelay) SetTrafficTracker(tr *TrafficTracker) {
+	r.mu.Lock()
+	r.traffic = tr
 	r.mu.Unlock()
 }
 
@@ -322,6 +342,12 @@ func (r *TCPRelay) handleConn(clientConn net.Conn) {
 		},
 	}
 	r.trackStart(lc)
+	r.mu.RLock()
+	tr := r.traffic
+	r.mu.RUnlock()
+	if tr != nil {
+		tr.AddConnection(entry.ProcessName)
+	}
 	defer func() {
 		r.trackEnd(lc)
 	}()
@@ -340,18 +366,34 @@ func (r *TCPRelay) handleConn(clientConn net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(upConn, wrappedClient)
-		lc.bytesUp.Add(n)
-		r.bytesUp.Add(n)
+		cw := &countingWriter{
+			w: upConn,
+			onBytes: func(n int64) {
+				lc.bytesUp.Add(n)
+				r.bytesUp.Add(n)
+				if tr != nil {
+					tr.AddBytes(entry.ProcessName, n, 0)
+				}
+			},
+		}
+		_, _ = io.Copy(cw, wrappedClient)
 		if tc, ok := upConn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		n, _ := io.Copy(clientConn, upConn)
-		lc.bytesDown.Add(n)
-		r.bytesDn.Add(n)
+		cw := &countingWriter{
+			w: clientConn,
+			onBytes: func(n int64) {
+				lc.bytesDown.Add(n)
+				r.bytesDn.Add(n)
+				if tr != nil {
+					tr.AddBytes(entry.ProcessName, 0, n)
+				}
+			},
+		}
+		_, _ = io.Copy(cw, upConn)
 		if tc, ok := clientConn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}

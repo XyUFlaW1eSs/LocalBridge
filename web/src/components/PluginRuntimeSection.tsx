@@ -379,7 +379,11 @@ export function PluginRuntimeSection({
       : Math.min(100, Math.max(0, Math.round(progress.percent || 0)));
 
   const showInstallControls =
-    state === 'not_installed' || state === 'error' || state === 'incompatible';
+    state === 'not_installed' ||
+    state === 'bundled_uninitialized' ||
+    state === 'ready' ||
+    state === 'error' ||
+    state === 'incompatible';
   const showProvisionButton =
     state === 'bundled_uninitialized' || Boolean(runtime?.pending_upgrade);
   const showStartServiceButton =
@@ -649,7 +653,8 @@ export function PluginRuntimeSection({
             <p class="plugin-apple-guide">{t(locale, 'pluginRuntimeElevationHint')}</p>
           )}
 
-          {state === 'ready' && (runtime?.managed_by_localbridge || runtime?.can_uninstall) && (
+          {(state === 'ready' || state === 'bundled_uninitialized' || state === 'error') &&
+            (runtime?.managed_by_localbridge || runtime?.can_uninstall) && (
             <div class="plugin-runtime-uninstall-box">
               <label class="plugin-checkbox-row">
                 <input

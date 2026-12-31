@@ -97,6 +97,7 @@ func (m *Module) Metadata() module.Metadata {
 			"/api/v1/procbridge/status",
 			"/api/v1/procbridge/processes",
 			"/api/v1/procbridge/connections",
+			"/api/v1/procbridge/traffic",
 		},
 	}
 }
@@ -224,6 +225,8 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/procbridge/upstreams/{id}/test", m.handleTestUpstream)
 	mux.HandleFunc("GET /api/v1/procbridge/processes", m.handleListProcesses)
 	mux.HandleFunc("GET /api/v1/procbridge/connections", m.handleListConnections)
+	mux.HandleFunc("GET /api/v1/procbridge/traffic", m.handleTrafficSummary)
+	mux.HandleFunc("PUT /api/v1/procbridge/traffic/config", m.handlePutTrafficConfig)
 }
 
 type AggregatedSnapshot struct {
@@ -637,6 +640,35 @@ func (m *Module) handleListConnections(w http.ResponseWriter, r *http.Request) {
 		conns = []ConnectionSnapshot{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"connections": conns})
+}
+
+func (m *Module) handleTrafficSummary(w http.ResponseWriter, r *http.Request) {
+	if !m.allow(w, r) {
+		return
+	}
+	sum, err := m.client.TrafficSummary(r.Context())
+	if err != nil {
+		writeError(w, http.StatusBadGateway, plugins.SanitizeDiagnosticText(err.Error()), r)
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (m *Module) handlePutTrafficConfig(w http.ResponseWriter, r *http.Request) {
+	if !m.allow(w, r) {
+		return
+	}
+	var cfg TrafficLogConfig
+	if err := decodeJSON(w, r, &cfg); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid traffic log config payload", r)
+		return
+	}
+	sum, err := m.client.PutTrafficConfig(r.Context(), cfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, plugins.SanitizeDiagnosticText(err.Error()), r)
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
 }
 
 func (m *Module) allow(w http.ResponseWriter, r *http.Request) bool {

@@ -119,6 +119,7 @@ func main() {
 	}
 
 	mgr := engine.NewManager(cfg, logger)
+	mgr.SetDefaultDataDir(dataDir)
 
 	listenAddr := cfg.API.Listen
 	if strings.TrimSpace(*flagListen) != "" {

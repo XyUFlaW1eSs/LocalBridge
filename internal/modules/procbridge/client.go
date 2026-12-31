@@ -125,6 +125,37 @@ type ConnectionSnapshot struct {
 	Error       string `json:"error,omitempty"`
 }
 
+type TrafficLogConfig struct {
+	Enabled     bool   `json:"enabled"`
+	Granularity string `json:"granularity"`
+	LogDir      string `json:"log_dir"`
+}
+
+type ProcessTraffic struct {
+	Name        string `json:"name"`
+	BytesUp     int64  `json:"bytes_up"`
+	BytesDown   int64  `json:"bytes_down"`
+	Connections int64  `json:"connections"`
+}
+
+type TrafficLogEntry struct {
+	Period      string           `json:"period"`
+	Granularity string           `json:"granularity"`
+	TotalUp     int64            `json:"total_up"`
+	TotalDown   int64            `json:"total_down"`
+	TotalBytes  int64            `json:"total_bytes"`
+	UpdatedAt   string           `json:"updated_at"`
+	Processes   []ProcessTraffic `json:"processes"`
+}
+
+type TrafficSummary struct {
+	Config          TrafficLogConfig  `json:"config"`
+	EffectiveLogDir string            `json:"effective_log_dir"`
+	CurrentLogFile  string            `json:"current_log_file"`
+	Current         TrafficLogEntry   `json:"current"`
+	History         []TrafficLogEntry `json:"history"`
+}
+
 // SidecarClient abstracts loopback HTTP calls to ProcBridge so tests can inject mocks cleanly.
 type SidecarClient interface {
 	Health(ctx context.Context) (HealthResponse, error)
@@ -147,6 +178,8 @@ type SidecarClient interface {
 	TestUpstream(ctx context.Context, id string) (UpstreamTestResult, error)
 	ListProcesses(ctx context.Context) ([]ProcessInfo, error)
 	ListConnections(ctx context.Context) ([]ConnectionSnapshot, error)
+	TrafficSummary(ctx context.Context) (TrafficSummary, error)
+	PutTrafficConfig(ctx context.Context, cfg TrafficLogConfig) (TrafficSummary, error)
 }
 
 type HTTPClient struct {
@@ -404,4 +437,22 @@ func (c *HTTPClient) ListConnections(ctx context.Context) ([]ConnectionSnapshot,
 		out.Connections = []ConnectionSnapshot{}
 	}
 	return out.Connections, err
+}
+
+func (c *HTTPClient) TrafficSummary(ctx context.Context) (TrafficSummary, error) {
+	var out TrafficSummary
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/traffic/summary", nil, &out, true)
+	if out.History == nil {
+		out.History = []TrafficLogEntry{}
+	}
+	return out, err
+}
+
+func (c *HTTPClient) PutTrafficConfig(ctx context.Context, cfg TrafficLogConfig) (TrafficSummary, error) {
+	var out TrafficSummary
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/traffic/config", cfg, &out, true)
+	if out.History == nil {
+		out.History = []TrafficLogEntry{}
+	}
+	return out, err
 }

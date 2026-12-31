@@ -18,7 +18,7 @@ type PluginConfig struct {
 
 func DefaultPluginConfig() PluginConfig {
 	return PluginConfig{
-		DisplayName:      "ProcBridge 进程代理",
+		DisplayName:      "PrismFlow 进程代理",
 		APIPort:          39200,
 		RuntimeDir:       "",
 		AutoStartSidecar: true,

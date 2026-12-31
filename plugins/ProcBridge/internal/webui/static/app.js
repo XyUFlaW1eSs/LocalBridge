@@ -3,6 +3,8 @@
   let config = null;
   let status = null;
   let allProcesses = [];
+  let expandedProcs = new Set();
+  let lastConns = [];
 
   const $ = (id) => document.getElementById(id);
 
@@ -195,27 +197,80 @@
     });
   }
 
+  function groupByProcess(list) {
+    const map = new Map();
+    for (const c of list) {
+      const name = String(c.process_name || 'unknown').trim() || 'unknown';
+      const key = name.toLowerCase();
+      let g = map.get(key);
+      if (!g) {
+        g = { key, name, items: [], active: 0, up: 0, dn: 0 };
+        map.set(key, g);
+      }
+      g.items.push(c);
+      if (c.active) g.active += 1;
+      g.up += Number(c.bytes_up || 0);
+      g.dn += Number(c.bytes_down || 0);
+    }
+    return Array.from(map.values()).sort((a, b) => (b.up + b.dn) - (a.up + a.dn) || b.active - a.active || a.key.localeCompare(b.key));
+  }
+
   function renderConnections(conns) {
     const list = Array.isArray(conns) ? conns : [];
-    $('conn-badge').textContent = String(list.filter((c) => c.active).length);
-    if (status) {
-      $('traffic-stats').textContent = `上行 ${formatBytes(status.bytes_up)} · 下行 ${formatBytes(status.bytes_down)} · 命中 ${status.matched_packets}`;
+    lastConns = list;
+    const activeTotal = list.filter((c) => c.active).length;
+    $('conn-badge').textContent = activeTotal > 0 ? `${activeTotal}/${list.length}` : String(list.length);
+    const connUp = list.reduce((s, c) => s + Number(c.bytes_up || 0), 0);
+    const connDn = list.reduce((s, c) => s + Number(c.bytes_down || 0), 0);
+    const totalUp = Math.max(Number(status?.bytes_up || 0), connUp);
+    const totalDn = Math.max(Number(status?.bytes_down || 0), connDn);
+    $('traffic-stats').textContent = `总上行 ${formatBytes(totalUp)} · 总下行 ${formatBytes(totalDn)} · 命中 ${status?.matched_packets ?? 0}`;
+
+    const groups = groupByProcess(list);
+    const btnAll = $('btn-toggle-expand-all');
+    if (btnAll) {
+      const allOpen = groups.length > 0 && groups.every((g) => expandedProcs.has(g.key));
+      btnAll.textContent = allOpen ? '全部收起' : '展开全部';
+      btnAll.classList.toggle('hidden', groups.length === 0);
     }
-    const tbody = $('conns-tbody');
-    if (!list.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="muted">暂无代理连接记录。</td></tr>';
+
+    const wrap = $('conns-tree');
+    if (!groups.length) {
+      wrap.innerHTML = '<div class="muted">暂无代理连接记录。</div>';
       return;
     }
-    tbody.innerHTML = list.slice(0, 80).map((c) => `
-      <tr>
-        <td><span class="pill ${c.active ? 'pill-ok' : 'pill-idle'}">${c.active ? '活跃' : '已关闭'}</span></td>
-        <td>${escapeHTML(c.process_name)} <span class="muted">(${c.pid})</span></td>
-        <td><code>${escapeHTML(c.target_host)}:${c.target_port}</code></td>
-        <td>${escapeHTML(c.sniffed_by || '-')}</td>
-        <td>${escapeHTML(c.upstream_id)}</td>
-        <td>↑${formatBytes(c.bytes_up)} / ↓${formatBytes(c.bytes_down)}</td>
-      </tr>
-    `).join('');
+    wrap.innerHTML = groups.map((g) => {
+      const open = expandedProcs.has(g.key);
+      const countText = g.active > 0 ? `${g.active}/${g.items.length}` : `${g.items.length}`;
+      const children = open ? `<div class="tree-children">${g.items.map((c) => `
+        <div class="tree-child">
+          <span><span class="pill ${c.active ? 'pill-ok' : 'pill-idle'}">${c.active ? '活跃' : '已关'}</span> <code>${escapeHTML(c.target_host)}:${c.target_port}</code></span>
+          <span class="muted">${escapeHTML(c.upstream_id)} · ${escapeHTML(c.sniffed_by || 'ip')} · <span class="up-val">↑${formatBytes(c.bytes_up)}</span> / <span class="dn-val">↓${formatBytes(c.bytes_down)}</span></span>
+        </div>
+      `).join('')}</div>` : '';
+      return `
+        <div class="tree-group">
+          <button type="button" class="tree-head" data-toggle-proc="${escapeHTML(g.key)}">
+            <span class="tree-head-left">
+              <span class="tree-chevron ${open ? 'open' : ''}">▸</span>
+              <strong>${escapeHTML(g.name)}</strong>
+              <span class="tree-count">${countText}</span>
+            </span>
+            <span><span class="up-val">↑ ${formatBytes(g.up)}</span> · <span class="dn-val">↓ ${formatBytes(g.dn)}</span></span>
+          </button>
+          ${children}
+        </div>
+      `;
+    }).join('');
+
+    wrap.querySelectorAll('[data-toggle-proc]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-toggle-proc');
+        if (expandedProcs.has(key)) expandedProcs.delete(key);
+        else expandedProcs.add(key);
+        renderConnections(lastConns);
+      });
+    });
   }
 
   function renderSettings() {
@@ -233,6 +288,9 @@
     $('set-block-ipv6').checked = Boolean(config.engine?.block_ipv6_for_proxied);
     $('set-udp-enabled').checked = Boolean(config.engine?.udp_enabled);
     $('set-disable-auth').checked = Boolean(config.api?.disable_auth_on_loopback);
+    $('set-traffic-enabled').checked = config.traffic_log?.enabled !== false;
+    $('set-traffic-granularity').value = config.traffic_log?.granularity === 'daily' ? 'daily' : 'hourly';
+    $('set-traffic-dir').value = config.traffic_log?.log_dir || '';
   }
 
   function connectSSE() {
@@ -385,6 +443,11 @@
     next.autostart.enabled = $('set-autostart-enabled').checked;
     next.autostart.mode = $('set-autostart-mode').value;
     next.api.disable_auth_on_loopback = $('set-disable-auth').checked;
+    next.traffic_log = {
+      enabled: $('set-traffic-enabled').checked,
+      granularity: $('set-traffic-granularity').value === 'daily' ? 'daily' : 'hourly',
+      log_dir: $('set-traffic-dir').value.trim(),
+    };
     try {
       const res = await apiFetch('/api/v1/config', { method: 'PUT', body: JSON.stringify(next) });
       showToast(res.autostart_warning ? `配置已保存（自启提示：${res.autostart_warning}）` : '设置已保存并生效');
@@ -405,6 +468,13 @@
     token = res.token || '';
     $('api-token-preview').textContent = `${token.slice(0, 8)}...${token.slice(-8)}`;
     showToast('API Token 已重置');
+  });
+
+  $('btn-toggle-expand-all').addEventListener('click', () => {
+    const groups = groupByProcess(lastConns);
+    const allOpen = groups.length > 0 && groups.every((g) => expandedProcs.has(g.key));
+    expandedProcs = allOpen ? new Set() : new Set(groups.map((g) => g.key));
+    renderConnections(lastConns);
   });
 
   bootstrap().catch((err) => showToast(err.message));

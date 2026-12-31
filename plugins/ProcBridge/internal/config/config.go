@@ -58,6 +58,19 @@ const (
 	AutoStartElevatedTask AutoStartMode = "elevated_task"
 )
 
+type TrafficLogGranularity string
+
+const (
+	TrafficLogHourly TrafficLogGranularity = "hourly"
+	TrafficLogDaily  TrafficLogGranularity = "daily"
+)
+
+type TrafficLogConfig struct {
+	Enabled     bool                  `json:"enabled"`
+	Granularity TrafficLogGranularity `json:"granularity"`
+	LogDir      string                `json:"log_dir"`
+}
+
 type APIConfig struct {
 	Listen                string `json:"listen"`
 	DisableAuthOnLoopback bool   `json:"disable_auth_on_loopback"`
@@ -110,13 +123,14 @@ type Rule struct {
 }
 
 type Config struct {
-	Version   int             `json:"version"`
-	Brand     brand.Brand     `json:"brand"`
-	API       APIConfig       `json:"api"`
-	Engine    EngineConfig    `json:"engine"`
-	AutoStart AutoStartConfig `json:"autostart"`
-	Upstreams []Upstream      `json:"upstreams"`
-	Rules     []Rule          `json:"rules"`
+	Version    int              `json:"version"`
+	Brand      brand.Brand      `json:"brand"`
+	API        APIConfig        `json:"api"`
+	Engine     EngineConfig     `json:"engine"`
+	AutoStart  AutoStartConfig  `json:"autostart"`
+	TrafficLog TrafficLogConfig `json:"traffic_log"`
+	Upstreams  []Upstream       `json:"upstreams"`
+	Rules      []Rule           `json:"rules"`
 }
 
 // Default returns a ready-to-use default configuration tailored for Clash Verge dual-port routing.
@@ -151,6 +165,11 @@ func Default() Config {
 			Enabled:        false,
 			Mode:           AutoStartElevatedTask,
 			MinimizeToTray: true,
+		},
+		TrafficLog: TrafficLogConfig{
+			Enabled:     true,
+			Granularity: TrafficLogHourly,
+			LogDir:      "",
 		},
 		Upstreams: []Upstream{
 			{
@@ -198,6 +217,10 @@ func Normalize(cfg Config) Config {
 	if cfg.AutoStart.Mode == "" {
 		cfg.AutoStart.Mode = def.AutoStart.Mode
 	}
+	if cfg.TrafficLog.Granularity == "" {
+		cfg.TrafficLog.Granularity = def.TrafficLog.Granularity
+	}
+	cfg.TrafficLog.LogDir = strings.TrimSpace(cfg.TrafficLog.LogDir)
 	if cfg.Upstreams == nil {
 		cfg.Upstreams = []Upstream{}
 	}
@@ -239,6 +262,11 @@ func Validate(cfg Config) error {
 	case AutoStartHKCURun, AutoStartElevatedTask:
 	default:
 		return fmt.Errorf("invalid autostart.mode %q", cfg.AutoStart.Mode)
+	}
+	switch cfg.TrafficLog.Granularity {
+	case TrafficLogHourly, TrafficLogDaily:
+	default:
+		return fmt.Errorf("invalid traffic_log.granularity %q", cfg.TrafficLog.Granularity)
 	}
 
 	upstreamIDs := make(map[string]struct{}, len(cfg.Upstreams))

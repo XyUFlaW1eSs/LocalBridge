@@ -52,6 +52,8 @@ var (
 	procPostMessageW     = user32.NewProc("PostMessageW")
 	procDestroyWindow    = user32.NewProc("DestroyWindow")
 	procLoadIconW        = user32.NewProc("LoadIconW")
+	procLoadImageW       = user32.NewProc("LoadImageW")
+	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
 	procCreatePopupMenu  = user32.NewProc("CreatePopupMenu")
 	procAppendMenuW      = user32.NewProc("AppendMenuW")
 	procDestroyMenu      = user32.NewProc("DestroyMenu")
@@ -125,7 +127,7 @@ func Run(cb Callbacks, ready func(*Controller)) {
 
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	clsName, _ := syscall.UTF16PtrFromString("ProcBridgeTrayClass")
-	hIcon, _, _ := procLoadIconW.Call(0, 32512) // IDI_APPLICATION
+	hIcon := loadEmbeddedTrayIcon(hInst)
 
 	wc := wndClassExW{
 		cbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
@@ -263,6 +265,30 @@ func showContextMenu(hwnd uintptr, ctrl *Controller) {
 
 func openBrowser(url string) {
 	_ = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
+}
+
+func loadEmbeddedTrayIcon(hInst uintptr) uintptr {
+	const (
+		imageIcon  = 1
+		smCxSmIcon = 49
+		smCySmIcon = 50
+		lrShared   = 0x00008000
+	)
+	cx, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
+	cy, _, _ := procGetSystemMetrics.Call(smCySmIcon)
+	if cx == 0 {
+		cx = 16
+	}
+	if cy == 0 {
+		cy = 16
+	}
+	// Resource ID 1 matches RT_GROUP_ICON embedded via rsrc_windows_amd64.syso
+	hIcon, _, _ := procLoadImageW.Call(hInst, 1, imageIcon, cx, cy, lrShared)
+	if hIcon != 0 {
+		return hIcon
+	}
+	hIcon, _, _ = procLoadIconW.Call(0, 32512) // IDI_APPLICATION fallback
+	return hIcon
 }
 
 func copyUTF16(dst []uint16, s string) {

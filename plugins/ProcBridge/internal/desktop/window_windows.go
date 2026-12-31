@@ -19,6 +19,9 @@ import (
 const (
 	gwlpWndProc = ^uintptr(3) // -4
 	wmClose     = 0x0010
+	wmSetIcon   = 0x0080
+	iconSmall   = 0
+	iconBig     = 1
 	swHide      = 0
 	swShow      = 5
 	swRestore   = 9
@@ -26,11 +29,16 @@ const (
 
 var (
 	user32DLL             = windows.NewLazySystemDLL("user32.dll")
+	kernel32DLL           = windows.NewLazySystemDLL("kernel32.dll")
 	procSetWindowLongPtrW = user32DLL.NewProc("SetWindowLongPtrW")
 	procCallWindowProcW   = user32DLL.NewProc("CallWindowProcW")
 	procShowWindow        = user32DLL.NewProc("ShowWindow")
 	procIsIconic          = user32DLL.NewProc("IsIconic")
 	procSetForegroundWin  = user32DLL.NewProc("SetForegroundWindow")
+	procLoadImageW        = user32DLL.NewProc("LoadImageW")
+	procSendMessageW      = user32DLL.NewProc("SendMessageW")
+	procGetSystemMetrics  = user32DLL.NewProc("GetSystemMetrics")
+	procGetModuleHandleW  = kernel32DLL.NewProc("GetModuleHandleW")
 )
 
 type Options struct {
@@ -209,6 +217,7 @@ func (h *Host) run(ready chan<- error) {
 	}
 
 	hwnd := uintptr(view.Window())
+	applyWindowIcon(hwnd)
 	h.callbackOnce.Do(func() {
 		h.callback = syscall.NewCallback(h.wndProc)
 	})
@@ -269,4 +278,29 @@ func (h *Host) wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr
 	// Keep unsafe imported if needed on 32/64-bit
 	_ = unsafe.Sizeof(hwnd)
 	return 0
+}
+
+func applyWindowIcon(hwnd uintptr) {
+	const (
+		imageIcon  = 1
+		smCxIcon   = 11
+		smCyIcon   = 12
+		smCxSmIcon = 49
+		smCySmIcon = 50
+		lrShared   = 0x00008000
+	)
+	hInst, _, _ := procGetModuleHandleW.Call(0)
+	if hInst == 0 || hwnd == 0 {
+		return
+	}
+	cxSm, _, _ := procGetSystemMetrics.Call(smCxSmIcon)
+	cySm, _, _ := procGetSystemMetrics.Call(smCySmIcon)
+	if hSm, _, _ := procLoadImageW.Call(hInst, 1, imageIcon, cxSm, cySm, lrShared); hSm != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hSm)
+	}
+	cxBig, _, _ := procGetSystemMetrics.Call(smCxIcon)
+	cyBig, _, _ := procGetSystemMetrics.Call(smCyIcon)
+	if hBig, _, _ := procLoadImageW.Call(hInst, 1, imageIcon, cxBig, cyBig, lrShared); hBig != 0 {
+		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconBig, hBig)
+	}
 }

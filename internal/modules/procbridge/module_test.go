@@ -19,6 +19,7 @@ type fakeSidecarClient struct {
 	upstreams      []Upstream
 	processes      []ProcessInfo
 	connections    []ConnectionSnapshot
+	traffic        TrafficSummary
 	shutdownCalled atomic.Bool
 	startedEngine  atomic.Bool
 }
@@ -132,6 +133,21 @@ func (f *fakeSidecarClient) ListConnections(context.Context) ([]ConnectionSnapsh
 	return f.connections, nil
 }
 
+func (f *fakeSidecarClient) TrafficSummary(context.Context) (TrafficSummary, error) {
+	if f.traffic.History == nil {
+		f.traffic.History = []TrafficLogEntry{}
+	}
+	return f.traffic, nil
+}
+
+func (f *fakeSidecarClient) PutTrafficConfig(_ context.Context, cfg TrafficLogConfig) (TrafficSummary, error) {
+	f.traffic.Config = cfg
+	if f.traffic.History == nil {
+		f.traffic.History = []TrafficLogEntry{}
+	}
+	return f.traffic, nil
+}
+
 func TestProcBridgeModuleEmptySlicesAndSanitizedErrors(t *testing.T) {
 	client := &fakeSidecarClient{
 		healthErr: errors.New(`dial failed reading C:\Users\secret\ProcBridge\api.token`),
@@ -239,5 +255,41 @@ func TestProcBridgeRejectsTraversalIDAndSanitizesConfig(t *testing.T) {
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for traversal rule id, got %d", rec.Code)
+	}
+}
+
+func TestProcBridgeTrafficSummaryAndConfig(t *testing.T) {
+	client := &fakeSidecarClient{
+		traffic: TrafficSummary{
+			Config: TrafficLogConfig{Enabled: true, Granularity: "hourly"},
+		},
+	}
+	mod := New(Options{
+		Enabled: true,
+		Config:  DefaultPluginConfig(),
+		Client:  client,
+	}, slog.Default())
+
+	mux := http.NewServeMux()
+	mod.Routes(mux)
+
+	body := bytes.NewBufferString(`{"enabled":true,"granularity":"daily","log_dir":"D:\\Logs"}`)
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/procbridge/traffic/config", body)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 updating traffic config, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if client.traffic.Config.Granularity != "daily" || client.traffic.Config.LogDir != `D:\Logs` {
+		t.Fatalf("unexpected saved traffic config: %+v", client.traffic.Config)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/procbridge/traffic", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 fetching traffic summary, got %d", rec.Code)
 	}
 }

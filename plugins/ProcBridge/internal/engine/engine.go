@@ -57,6 +57,7 @@ type Manager struct {
 	tcpRelay *TCPRelay
 	udpRelay *UDPRelay
 	driver   *winDivertDriver
+	traffic  *TrafficTracker
 
 	matchedCount  atomic.Int64
 	bypassedCount atomic.Int64
@@ -78,9 +79,22 @@ func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
 		selfPID:  uint32(os.Getpid()),
 		selfExe:  filepath.Base(exe),
 		subs:     make(map[chan Event]struct{}),
+		traffic:  NewTrafficTracker("", cfg.TrafficLog),
 	}
 	m.applyConfigLocked(config.Normalize(cfg))
 	return m
+}
+
+// SetDefaultDataDir sets the default directory used when traffic_log.log_dir is empty.
+func (m *Manager) SetDefaultDataDir(dir string) {
+	m.mu.Lock()
+	tr := m.traffic
+	cfg := m.cfg.TrafficLog
+	m.mu.Unlock()
+	if tr != nil {
+		tr.SetDefaultDir(dir)
+		tr.Configure(cfg)
+	}
 }
 
 func (m *Manager) applyConfigLocked(cfg config.Config) {
@@ -110,6 +124,9 @@ func (m *Manager) applyConfigLocked(cfg config.Config) {
 	}
 	if m.tcpRelay != nil {
 		m.tcpRelay.SetFakeIP(m.fakePool)
+	}
+	if m.traffic != nil {
+		m.traffic.Configure(cfg.TrafficLog)
 	}
 }
 
@@ -142,6 +159,7 @@ func (m *Manager) Start(ctx context.Context) error {
 	m.mu.Unlock()
 
 	tcpRelay := NewTCPRelay(m.socks, pool, m.lookupUpstream, m.logger)
+	tcpRelay.SetTrafficTracker(m.traffic)
 	tcpRelay.SetOnChange(func() { m.broadcast(Event{Type: "connections"}) })
 
 	listenAddr := "127.0.0.1:0"
@@ -238,6 +256,9 @@ func (m *Manager) Stop() error {
 	if tcpRelay != nil {
 		tcpRelay.Stop()
 	}
+	if m.traffic != nil {
+		_ = m.traffic.Flush()
+	}
 	m.broadcast(Event{Type: "status"})
 	return nil
 }
@@ -328,6 +349,16 @@ func (m *Manager) Connections() []ConnectionSnapshot {
 		return []ConnectionSnapshot{}
 	}
 	return conns
+}
+
+func (m *Manager) TrafficSummary() TrafficSummary {
+	m.mu.RLock()
+	tr := m.traffic
+	m.mu.RUnlock()
+	if tr == nil {
+		return TrafficSummary{History: []TrafficLogEntry{}}
+	}
+	return tr.Summary(defaultTrafficHistoryLimit)
 }
 
 func (m *Manager) ListProcesses() ([]ProcessInfo, error) {

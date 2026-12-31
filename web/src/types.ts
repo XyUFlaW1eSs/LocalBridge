@@ -531,3 +531,34 @@ export interface ProcBridgeStatus {
   connections: ProcBridgeConnection[];
   error?: string;
 }
+
+export interface ProcBridgeTrafficLogConfig {
+  enabled: boolean;
+  granularity: 'hourly' | 'daily' | string;
+  log_dir: string;
+}
+
+export interface ProcBridgeProcessTraffic {
+  name: string;
+  bytes_up: number;
+  bytes_down: number;
+  connections: number;
+}
+
+export interface ProcBridgeTrafficLogEntry {
+  period: string;
+  granularity: string;
+  total_up: number;
+  total_down: number;
+  total_bytes: number;
+  updated_at: string;
+  processes: ProcBridgeProcessTraffic[];
+}
+
+export interface ProcBridgeTrafficSummary {
+  config: ProcBridgeTrafficLogConfig;
+  effective_log_dir: string;
+  current_log_file: string;
+  current: ProcBridgeTrafficLogEntry;
+  history: ProcBridgeTrafficLogEntry[];
+}

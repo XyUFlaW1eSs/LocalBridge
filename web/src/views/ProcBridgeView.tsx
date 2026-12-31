@@ -7,12 +7,14 @@ import {
   elevateProcBridge,
   fetchProcBridgeProcesses,
   fetchProcBridgeStatus,
+  fetchProcBridgeTraffic,
   startProcBridgeEngine,
   startProcBridgeSidecar,
   stopProcBridgeEngine,
   stopProcBridgeSidecar,
   testProcBridgeUpstream,
   updateProcBridgeRule,
+  updateProcBridgeTrafficConfig,
 } from '../api/client';
 import { Icon } from '../components/Icons';
 import { ViewErrorBoundary } from '../components/ViewErrorBoundary';
@@ -23,12 +25,55 @@ import type {
   ProcBridgeProcess,
   ProcBridgeRule,
   ProcBridgeStatus,
+  ProcBridgeTrafficSummary,
   ProcBridgeUpstream,
 } from '../types';
 import { formatBytes } from '../utils/format';
 import { requestOpenPluginModal } from '../utils/pluginModal';
 
-type SubTab = 'rules' | 'upstreams' | 'connections';
+type SubTab = 'rules' | 'upstreams' | 'connections' | 'traffic';
+
+interface ProcessConnGroup {
+  key: string;
+  processName: string;
+  connections: ProcBridgeConnection[];
+  activeCount: number;
+  bytesUp: number;
+  bytesDown: number;
+}
+
+function groupConnectionsByProcess(connections: ProcBridgeConnection[]): ProcessConnGroup[] {
+  const map = new Map<string, ProcessConnGroup>();
+  for (const conn of connections) {
+    const displayName = (conn.process_name || 'unknown').trim() || 'unknown';
+    const key = displayName.toLowerCase();
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        processName: displayName,
+        connections: [],
+        activeCount: 0,
+        bytesUp: 0,
+        bytesDown: 0,
+      };
+      map.set(key, group);
+    }
+    group.connections.push(conn);
+    if (conn.active) group.activeCount += 1;
+    group.bytesUp += Number(conn.bytes_up || 0);
+    group.bytesDown += Number(conn.bytes_down || 0);
+  }
+  const groups = Array.from(map.values());
+  groups.sort((a, b) => {
+    const totalA = a.bytesUp + a.bytesDown;
+    const totalB = b.bytesUp + b.bytesDown;
+    if (totalA !== totalB) return totalB - totalA;
+    if (a.activeCount !== b.activeCount) return b.activeCount - a.activeCount;
+    return a.key.localeCompare(b.key);
+  });
+  return groups;
+}
 
 function ProcBridgeContent({
   locale,
@@ -63,7 +108,29 @@ function ProcBridgeContent({
   const [processes, setProcesses] = useState<ProcBridgeProcess[]>([]);
   const [procFilter, setProcFilter] = useState('');
 
+  const [expandedProcs, setExpandedProcs] = useState<Set<string>>(() => new Set());
+  const [traffic, setTraffic] = useState<ProcBridgeTrafficSummary | null>(null);
+  const [logEnabled, setLogEnabled] = useState(true);
+  const [logGranularity, setLogGranularity] = useState<'hourly' | 'daily'>('hourly');
+  const [logDir, setLogDir] = useState('');
+  const trafficInitRef = useRef(false);
+
   const lastErrorRef = useRef<string>('');
+
+  const refreshTraffic = useCallback(async () => {
+    try {
+      const sum = await fetchProcBridgeTraffic();
+      setTraffic(sum);
+      if (!trafficInitRef.current && sum?.config) {
+        trafficInitRef.current = true;
+        setLogEnabled(Boolean(sum.config.enabled));
+        setLogGranularity(sum.config.granularity === 'daily' ? 'daily' : 'hourly');
+        setLogDir(sum.config.log_dir || '');
+      }
+    } catch {
+      // Older sidecar or offline; ignore silently during background poll.
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -95,11 +162,13 @@ function ProcBridgeContent({
 
   useEffect(() => {
     void refresh();
+    void refreshTraffic();
     const timer = window.setInterval(() => {
       void refresh();
+      void refreshTraffic();
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, refreshTraffic]);
 
   const runAction = async (fn: () => Promise<unknown>, successMsg?: string) => {
     setBusy(true);
@@ -194,11 +263,38 @@ function ProcBridgeContent({
     }
   };
 
+  const handleSaveTrafficConfig = async () => {
+    await runAction(async () => {
+      const updated = await updateProcBridgeTrafficConfig({
+        enabled: logEnabled,
+        granularity: logGranularity,
+        log_dir: logDir.trim(),
+      });
+      setTraffic(updated);
+      setLogEnabled(Boolean(updated.config?.enabled));
+      setLogGranularity(updated.config?.granularity === 'daily' ? 'daily' : 'hourly');
+      setLogDir(updated.config?.log_dir || '');
+    }, t(locale, 'procbridgeTrafficSaved'));
+  };
+
+  const toggleProcessExpand = (key: string) => {
+    setExpandedProcs((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const rules: ProcBridgeRule[] = Array.isArray(status?.rules) ? status.rules : [];
   const upstreams: ProcBridgeUpstream[] = Array.isArray(status?.upstreams) ? status.upstreams : [];
   const connections: ProcBridgeConnection[] = Array.isArray(status?.connections)
     ? status.connections
     : [];
+  const connGroups = groupConnectionsByProcess(connections);
+  const totalActiveConns = connections.filter((c) => c.active).length;
+  const totalConnBytesUp = connections.reduce((acc, c) => acc + Number(c.bytes_up || 0), 0);
+  const totalConnBytesDown = connections.reduce((acc, c) => acc + Number(c.bytes_down || 0), 0);
   const engine = status?.engine;
   const driver = engine?.driver;
   const titleText =
@@ -339,7 +435,7 @@ function ProcBridgeContent({
           </section>
 
           <div class="pb-row-actions">
-            {(['rules', 'upstreams', 'connections'] as SubTab[]).map((tab) => (
+            {(['rules', 'upstreams', 'connections', 'traffic'] as SubTab[]).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -350,7 +446,13 @@ function ProcBridgeContent({
                   ? `${t(locale, 'procbridgeTabRules')} (${rules.length})`
                   : tab === 'upstreams'
                   ? `${t(locale, 'procbridgeTabUpstreams')} (${upstreams.length})`
-                  : `${t(locale, 'procbridgeTabConnections')} (${connections.filter((c) => c.active).length})`}
+                  : tab === 'connections'
+                  ? `${t(locale, 'procbridgeTabConnections')} (${
+                      totalActiveConns > 0
+                        ? `${totalActiveConns}/${connections.length}`
+                        : connections.length
+                    })`
+                  : t(locale, 'procbridgeTabTraffic')}
               </button>
             ))}
           </div>
@@ -580,18 +682,221 @@ function ProcBridgeContent({
 
           {activeTab === 'connections' && (
             <section class="glass-card pb-card">
-              {connections.length === 0 ? (
+              <div class="pb-conn-summary">
+                <div class="pb-conn-summary-metrics">
+                  <strong>{t(locale, 'procbridgeConnSummaryTotal')}</strong>
+                  <span class="pb-traffic-up">
+                    ↑ {formatBytes(Math.max(engine?.bytes_up ?? 0, totalConnBytesUp))}
+                  </span>
+                  <span class="pb-traffic-down">
+                    ↓ {formatBytes(Math.max(engine?.bytes_down ?? 0, totalConnBytesDown))}
+                  </span>
+                  <span class="pb-item-meta">
+                    {t(locale, 'procbridgeConnProcessesCount', { count: connGroups.length })} ·{' '}
+                    {t(locale, 'procbridgeConnActiveCount', {
+                      active: totalActiveConns,
+                      total: connections.length,
+                    })}
+                  </span>
+                </div>
+                {connGroups.length > 0 && (
+                  <div class="pb-row-actions">
+                    <button
+                      type="button"
+                      class="btn btn-secondary btn-xs"
+                      onClick={() => {
+                        const allExpanded = connGroups.every((g) => expandedProcs.has(g.key));
+                        setExpandedProcs(
+                          allExpanded ? new Set() : new Set(connGroups.map((g) => g.key))
+                        );
+                      }}
+                    >
+                      {connGroups.every((g) => expandedProcs.has(g.key))
+                        ? t(locale, 'procbridgeCollapseAll')
+                        : t(locale, 'procbridgeExpandAll')}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {connGroups.length === 0 ? (
                 <p class="pb-item-meta">{t(locale, 'procbridgeConnsEmpty')}</p>
               ) : (
                 <div class="pb-list">
-                  {connections.slice(0, 60).map((c) => (
-                    <div key={c.id} class="pb-item-row">
-                      <div>
-                        <strong>{c.process_name}</strong>{' '}
-                        <code class="pb-code">{c.target_host}:{c.target_port}</code>
+                  {connGroups.map((group) => {
+                    const isOpen = expandedProcs.has(group.key);
+                    return (
+                      <div key={group.key} class="pb-tree-group">
+                        <button
+                          type="button"
+                          class="pb-tree-header"
+                          aria-expanded={isOpen}
+                          onClick={() => toggleProcessExpand(group.key)}
+                        >
+                          <div class="pb-item-main">
+                            <span class={`pb-tree-chevron ${isOpen ? 'open' : ''}`}>▸</span>
+                            <span class={`pb-conn-dot ${group.activeCount > 0 ? 'active' : ''}`} />
+                            <strong>{group.processName}</strong>
+                            <span class="count-chip">
+                              {group.activeCount > 0
+                                ? `${group.activeCount}/${group.connections.length}`
+                                : `${group.connections.length}`}
+                            </span>
+                          </div>
+                          <div class="pb-item-meta">
+                            <span class="pb-traffic-up">↑ {formatBytes(group.bytesUp)}</span>
+                            {' · '}
+                            <span class="pb-traffic-down">↓ {formatBytes(group.bytesDown)}</span>
+                          </div>
+                        </button>
+                        {isOpen && (
+                          <div class="pb-tree-children">
+                            {group.connections.map((c) => (
+                              <div key={c.id} class="pb-tree-child">
+                                <div class="pb-tree-child-main">
+                                  <span class={`pb-conn-dot ${c.active ? 'active' : ''}`} />
+                                  <code class="pb-code">
+                                    {c.target_host}:{c.target_port}
+                                  </code>
+                                </div>
+                                <div class="pb-item-meta">
+                                  {c.upstream_id} · {c.sniffed_by || 'ip'} ·{' '}
+                                  <span class="pb-traffic-up">↑{formatBytes(c.bytes_up)}</span> /{' '}
+                                  <span class="pb-traffic-down">↓{formatBytes(c.bytes_down)}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {activeTab === 'traffic' && (
+            <section class="glass-card pb-card">
+              <div class="pb-section-head">
+                <h2 class="pb-section-title">{t(locale, 'procbridgeTrafficLogTitle')}</h2>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  disabled={busy}
+                  onClick={() => void handleSaveTrafficConfig()}
+                >
+                  {t(locale, 'procbridgeTrafficSave')}
+                </button>
+              </div>
+
+              <div class="pb-form-grid">
+                <label class="pb-checkbox-row pb-form-span">
+                  <input
+                    type="checkbox"
+                    checked={logEnabled}
+                    onChange={(e) => setLogEnabled((e.target as HTMLInputElement).checked)}
+                  />
+                  <span>{t(locale, 'procbridgeTrafficLogEnabled')}</span>
+                </label>
+                <label class="field-group">
+                  <span>{t(locale, 'procbridgeTrafficLogGranularity')}</span>
+                  <select
+                    class="glass-input"
+                    value={logGranularity}
+                    onChange={(e) =>
+                      setLogGranularity(
+                        (e.target as HTMLSelectElement).value === 'daily' ? 'daily' : 'hourly'
+                      )
+                    }
+                  >
+                    <option value="hourly">{t(locale, 'procbridgeTrafficHourly')}</option>
+                    <option value="daily">{t(locale, 'procbridgeTrafficDaily')}</option>
+                  </select>
+                </label>
+                <label class="field-group">
+                  <span>{t(locale, 'procbridgeTrafficLogDir')}</span>
+                  <input
+                    class="glass-input"
+                    value={logDir}
+                    placeholder={t(locale, 'procbridgeTrafficLogDirPlaceholder')}
+                    onInput={(e) => setLogDir((e.target as HTMLInputElement).value)}
+                  />
+                </label>
+                {traffic?.current_log_file && (
+                  <div class="pb-item-meta pb-form-span">
+                    {t(locale, 'procbridgeTrafficEffectivePath', { path: traffic.current_log_file })}
+                  </div>
+                )}
+              </div>
+
+              {traffic?.current && (
+                <div class="pb-tree-group">
+                  <div class="pb-tree-header">
+                    <strong>
+                      {t(locale, 'procbridgeTrafficCurrentPeriod', {
+                        period: traffic.current.period,
+                      })}
+                    </strong>
+                    <div class="pb-item-meta">
+                      <span class="pb-traffic-up">↑ {formatBytes(traffic.current.total_up)}</span>
+                      {' · '}
+                      <span class="pb-traffic-down">
+                        ↓ {formatBytes(traffic.current.total_down)}
+                      </span>
+                    </div>
+                  </div>
+                  {traffic.current.processes?.length > 0 && (
+                    <div class="pb-tree-children">
+                      {traffic.current.processes.map((p) => (
+                        <div key={p.name} class="pb-tree-child">
+                          <span>
+                            <strong>{p.name}</strong>{' '}
+                            <span class="pb-item-meta">({p.connections})</span>
+                          </span>
+                          <div class="pb-item-meta">
+                            <span class="pb-traffic-up">↑{formatBytes(p.bytes_up)}</span> /{' '}
+                            <span class="pb-traffic-down">↓{formatBytes(p.bytes_down)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div class="pb-section-head">
+                <h3 class="pb-section-title">{t(locale, 'procbridgeTrafficHistoryTitle')}</h3>
+              </div>
+              {!traffic?.history || traffic.history.length === 0 ? (
+                <p class="pb-item-meta">{t(locale, 'procbridgeTrafficHistoryEmpty')}</p>
+              ) : (
+                <div class="pb-list">
+                  {traffic.history.map((entry) => (
+                    <div key={`${entry.granularity}-${entry.period}`} class="pb-item-row">
+                      <div style="flex:1;min-width:220px">
+                        <div class="pb-item-title">
+                          {entry.period}{' '}
+                          <span class="count-chip">
+                            {entry.granularity === 'daily'
+                              ? t(locale, 'procbridgeTrafficDaily')
+                              : t(locale, 'procbridgeTrafficHourly')}
+                          </span>
+                        </div>
+                        {entry.processes?.length > 0 && (
+                          <div class="pb-traffic-log-procs">
+                            {entry.processes.slice(0, 8).map((p) => (
+                              <span key={p.name} class="status-pill status-neutral">
+                                {p.name}: ↑{formatBytes(p.bytes_up)} / ↓{formatBytes(p.bytes_down)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div class="pb-item-meta">
-                        {c.upstream_id} · {c.sniffed_by || 'ip'} · ↑{formatBytes(c.bytes_up)} / ↓{formatBytes(c.bytes_down)}
+                        <span class="pb-traffic-up">↑ {formatBytes(entry.total_up)}</span>
+                        {' · '}
+                        <span class="pb-traffic-down">↓ {formatBytes(entry.total_down)}</span>
                       </div>
                     </div>
                   ))}

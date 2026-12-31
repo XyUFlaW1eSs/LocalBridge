@@ -11,8 +11,8 @@ func TestBrandDefaultAndExternalOverride(t *testing.T) {
 	if def.ID != "procbridge" {
 		t.Fatalf("expected default id procbridge, got %q", def.ID)
 	}
-	if def.AppName != "ProcBridge" {
-		t.Fatalf("expected default app_name ProcBridge, got %q", def.AppName)
+	if def.AppName != "PrismFlow" {
+		t.Fatalf("expected default app_name PrismFlow, got %q", def.AppName)
 	}
 	if def.AutostartKey != "ProcBridge" || def.DataDirName != "ProcBridge" {
 		t.Fatalf("unexpected default keys: %+v", def)
