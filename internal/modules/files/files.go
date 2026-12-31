@@ -23,18 +23,24 @@ import (
 	"sync"
 	"time"
 
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/config"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/server"
 	"github.com/skip2/go-qrcode"
 )
 
+type SaveAsPrompter func(defaultDir, fileName string) (string, bool, error)
+
 type Module struct {
-	store                 *Store
-	logger                *slog.Logger
-	bus                   *eventbus.Bus
-	autoAcceptProvider    func() bool
-	publicBaseURLProvider func() string
+	store                   *Store
+	logger                  *slog.Logger
+	bus                     *eventbus.Bus
+	autoAcceptProvider      func() bool
+	autoSaveReceiveProvider func() bool
+	saveAsPrompter          SaveAsPrompter
+	saveAsMu                sync.Mutex
+	publicBaseURLProvider   func() string
 
 	eventsMu    sync.Mutex
 	subscribers map[chan string]struct{}
@@ -95,6 +101,88 @@ func (m *Module) SetPublicBaseURLProvider(provider func() string) {
 	m.publicBaseURLProvider = provider
 }
 
+// SetAutoSaveReceiveProvider configures whether received files are saved directly
+// to the default receive directory (true) or trigger a native Save-As dialog (false).
+func (m *Module) SetAutoSaveReceiveProvider(provider func() bool) {
+	m.autoSaveReceiveProvider = provider
+}
+
+// SetSaveAsPrompter provides the desktop Save-As dialog callback used when
+// auto_save_receive_dir is disabled or when the user invokes Save As manually.
+func (m *Module) SetSaveAsPrompter(prompter SaveAsPrompter) {
+	m.saveAsPrompter = prompter
+}
+
+// SetReceiveDir updates the underlying store's receive directory at runtime.
+func (m *Module) SetReceiveDir(dir string) error {
+	return m.store.SetReceiveDir(dir)
+}
+
+func (m *Module) autoSaveReceiveDir() bool {
+	return m.autoSaveReceiveProvider == nil || m.autoSaveReceiveProvider()
+}
+
+func (m *Module) promptSaveAsForUploadAsync(uploadID string) {
+	if m.autoSaveReceiveDir() || m.saveAsPrompter == nil {
+		return
+	}
+	go func() {
+		m.saveAsMu.Lock()
+		defer m.saveAsMu.Unlock()
+		rec, ok := m.store.ReceiveByUploadID(uploadID)
+		if !ok {
+			return
+		}
+		targetPath, selected, err := m.saveAsPrompter(m.store.ReceiveDir(), rec.Name)
+		if err != nil {
+			m.logger.Warn("save-as dialog failed after file receive", "error", err)
+			return
+		}
+		if !selected || strings.TrimSpace(targetPath) == "" {
+			return
+		}
+		if _, err := m.store.RelocateReceive(rec.ID, targetPath); err != nil {
+			m.logger.Warn("failed to move received file to user-selected path", "error", err)
+			return
+		}
+		m.notifyFileEvent("receive_relocated")
+	}()
+}
+
+func (m *Module) handleSaveReceiveAs(w http.ResponseWriter, r *http.Request) {
+	if !m.allowManagement(w, r) {
+		return
+	}
+	if m.saveAsPrompter == nil {
+		writeError(w, http.StatusNotImplemented, "native save dialog is unavailable", requestID(r))
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	rec, ok := m.store.ReceiveByID(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "receive record not found", requestID(r))
+		return
+	}
+	m.saveAsMu.Lock()
+	targetPath, selected, err := m.saveAsPrompter(m.store.ReceiveDir(), rec.Name)
+	m.saveAsMu.Unlock()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to open save dialog", requestID(r))
+		return
+	}
+	if !selected || strings.TrimSpace(targetPath) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"selected": false, "receive": rec})
+		return
+	}
+	updated, err := m.store.RelocateReceive(id, targetPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error(), requestID(r))
+		return
+	}
+	m.notifyFileEvent("receive_relocated")
+	writeJSON(w, http.StatusOK, map[string]any{"selected": true, "receive": updated})
+}
+
 func (m *Module) autoAccept() bool {
 	return m.autoAcceptProvider == nil || m.autoAcceptProvider()
 }
@@ -132,6 +220,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/files/receives", m.handleListReceives)
 	mux.HandleFunc("DELETE /api/v1/files/receives", m.handleClearReceives)
 	mux.HandleFunc("DELETE /api/v1/files/receives/{id}", m.handleDeleteReceive)
+	mux.HandleFunc("POST /api/v1/files/receives/{id}/save-as", m.handleSaveReceiveAs)
 	mux.HandleFunc("POST /api/v1/files/uploads/{uploadID}/approve", m.handleApproveUpload)
 	mux.HandleFunc("POST /api/v1/files/uploads/{uploadID}/reject", m.handleRejectUpload)
 
@@ -865,6 +954,7 @@ func (m *Module) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 				}})
 			}
 			m.notifyFileEvent("upload_completed")
+			m.promptSaveAsForUploadAsync(result.ID)
 		}
 		writeJSON(w, http.StatusCreated, result)
 		return
@@ -1144,13 +1234,14 @@ var sharePage = template.Must(template.New("share").Funcs(template.FuncMap{
 	"shareTotal": shareTotal,
 	"expiryISO":  formatExpiryISO,
 	"expiryText": formatExpiryDisplay,
+	"brandName":  func() string { return brand.Current().AppName },
 }).Parse(`<!doctype html>
 <html lang="zh-CN" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>LocalBridge · 局域网文件分享</title>
+<title>{{brandName}} · 局域网文件分享</title>
 <style nonce="{{.Nonce}}">
 *{box-sizing:border-box}
 :root{
@@ -1529,7 +1620,7 @@ body::before{
       <span class="brand-mark" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
       </span>
-      <span class="brand-name">LocalBridge</span>
+      <span class="brand-name">{{brandName}}</span>
     </div>
     <div class="controls">
       <button id="lang-toggle" class="ctrl-btn" type="button" aria-label="Switch language">
@@ -1617,7 +1708,7 @@ body::before{
   function storageSet(key,value){memoryStorage.set(key,value);try{if(typeof localStorage!=='undefined')localStorage.setItem(key,value)}catch(error){}}
   const i18n={
     zh:{
-      pageTitle:'LocalBridge · 局域网文件分享',
+      pageTitle:'{{brandName}} · 局域网文件分享',
       heading:'局域网文件分享',
       subtitle:'来自 Windows 设备的局域网直连文件，点击即可保存或预览。',
       lanBadge:'局域网直连',
@@ -1635,7 +1726,7 @@ body::before{
       fileCount:n=>n+' 个文件'
     },
     en:{
-      pageTitle:'LocalBridge · Shared files',
+      pageTitle:'{{brandName}} · Shared files',
       heading:'Shared files',
       subtitle:'Direct LAN transfer from your Windows device. Tap to download or preview.',
       lanBadge:'LAN Direct',
@@ -1727,13 +1818,14 @@ body::before{
 var receiverPage = template.Must(template.New("receiver").Funcs(template.FuncMap{
 	"expiryISO":  formatExpiryISO,
 	"expiryText": formatExpiryDisplay,
+	"brandName":  func() string { return brand.Current().AppName },
 }).Parse(`<!doctype html>
 <html lang="zh-CN" data-theme="system">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>LocalBridge · 发送文件到 Windows</title>
+<title>{{brandName}} · 发送文件到 Windows</title>
 <style nonce="{{.Nonce}}">
 *{box-sizing:border-box}
 :root{
@@ -2203,7 +2295,7 @@ progress::-moz-progress-bar{background:var(--primary);border-radius:9999px}
       <span class="brand-mark" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
       </span>
-      <span class="brand-name">LocalBridge</span>
+      <span class="brand-name">{{brandName}}</span>
     </div>
     <div class="controls">
       <button id="lang-toggle" class="ctrl-btn" type="button" aria-label="Switch language">
@@ -2284,7 +2376,7 @@ function randomHex(length){const bytes=new Uint8Array(length);let filled=false;t
 async function sessionBatch(files){const compatibleDescriptor=files.map(file=>file.name+'|'+file.size+'|'+file.lastModified).sort().join('\n');const fallbackDescriptor='session-v1|base='+boundedPart(base)+'|files='+files.map(file=>boundedPart(fileDescriptor(file))).sort().join('|');const strong=await sha256Hex(base+'|'+compatibleDescriptor);const fingerprint=strong||stableHash128(fallbackDescriptor);const storageKey='localbridge-session:'+fingerprint;const saved=storageGet(storageKey);if(saved)return{id:saved,key:storageKey};const id='lb-session-'+randomHex(16);storageSet(storageKey,id);return{id,key:storageKey}}
 const i18n={
   zh:{
-    pageTitle:'LocalBridge · 发送文件到 Windows',
+    pageTitle:'{{brandName}} · 发送文件到 Windows',
     heading:'发送文件到 Windows',
     subtitle:'选择或拖入任意文件，通过当前局域网分片直传至 Windows 设备。',
     dropTitle:'轻点选择文件或拖放至此',
@@ -2317,7 +2409,7 @@ const i18n={
     genericErr:'上传请求失败。'
   },
   en:{
-    pageTitle:'LocalBridge · Send files to Windows',
+    pageTitle:'{{brandName}} · Send files to Windows',
     heading:'Send files to Windows',
     subtitle:'Choose or drop any files to stream over your local network in resumable chunks.',
     dropTitle:'Tap to choose files or drop here',

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/eventbus"
 	"github.com/XyUFlaW1eSs/LocalBridge/internal/modules/settings"
 	"golang.org/x/sys/windows"
@@ -248,7 +249,7 @@ func (b *platformBackend) Notify(event eventbus.Event, value settings.Settings) 
 	nid := b.notifyData(nidHwnd)
 	nid.Flags = nifInfo
 	nid.InfoFlags = niifInfo | niifNoSound
-	title, _ := windows.UTF16FromString("LocalBridge")
+	title, _ := windows.UTF16FromString(brand.Current().AppName)
 	copy(nid.InfoTitle[:], title)
 	messageText, sound := notificationSpec(event.Type, value)
 	message, _ := windows.UTF16FromString(messageText)
@@ -365,7 +366,7 @@ func (b *platformBackend) notifyData(hwnd uintptr) notifyIconData {
 	nid := notifyIconData{CbSize: uint32(unsafe.Sizeof(notifyIconData{})), HWnd: hwnd, UID: 1, CallbackMessage: wmTray}
 	nid.Flags = nifMessage | nifIcon | nifTip
 	nid.Icon = loadAppIcon(true)
-	tip, _ := windows.UTF16FromString("LocalBridge")
+	tip, _ := windows.UTF16FromString(brand.Current().AppName)
 	copy(nid.Tip[:], tip)
 	return nid
 }
@@ -383,7 +384,7 @@ func (b *platformBackend) showMenu(hwnd uintptr) {
 	appendMenu(uintptr(trayCommandOpenShare), "打开文件分享")
 	appendMenu(uintptr(trayCommandOpenReceive), "打开接收记录")
 	appendMenu(uintptr(trayCommandOpenSettings), "打开设置")
-	appendMenu(uintptr(trayCommandExit), "退出 LocalBridge")
+	appendMenu(uintptr(trayCommandExit), "退出 "+brand.Current().AppName)
 	var cursor point
 	_, _, _ = procGetCursorPos.Call(uintptr(unsafe.Pointer(&cursor)))
 	_, _, _ = procSetForegroundWindow.Call(hwnd)

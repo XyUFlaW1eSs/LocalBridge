@@ -172,7 +172,13 @@ foreach ($requiredScript in 'install-airdrop.ps1', 'uninstall-airdrop.ps1', 'res
 }
 
 $resolvedOutputDir = Resolve-SafeDirectoryPath -RawPath $OutputDir -Label 'OutputDir' -AllowCreate
-$archiveName = "localbridge-plugin-airdrop-$RuntimeVersion-win-x64.zip"
+$hostBrandId = 'prismdock'
+$hostBrandFile = Join-Path $repositoryRoot 'brand.json'
+if (Test-Path -LiteralPath $hostBrandFile -PathType Leaf) {
+    $hb = Get-Content -LiteralPath $hostBrandFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($hb.id) { $hostBrandId = "$($hb.id)".Trim().ToLowerInvariant() }
+}
+$archiveName = "$hostBrandId-plugin-airdrop-$RuntimeVersion-win-x64.zip"
 $archivePath = [System.IO.Path]::GetFullPath((Join-Path $resolvedOutputDir $archiveName))
 $checksumPath = "$archivePath.sha256"
 

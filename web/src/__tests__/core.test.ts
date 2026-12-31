@@ -204,6 +204,7 @@ describe('tool module registry and hash routing', () => {
     expect(TOOL_REGISTRY.map((mod) => mod.id)).toEqual([
       'file-transfer',
       'clipboard',
+      'procbridge',
       'plugins',
       'settings',
     ]);

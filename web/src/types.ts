@@ -1,9 +1,56 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type Locale = 'zh-CN' | 'en';
-export type RouteHash = 'shares' | 'receives' | 'airdrop' | 'clipboard' | 'plugins' | 'settings';
+export type RouteHash =
+  | 'shares'
+  | 'receives'
+  | 'airdrop'
+  | 'clipboard'
+  | 'procbridge'
+  | 'plugins'
+  | 'settings';
 export type ConnectionState = 'connecting' | 'connected' | 'error';
 export type TrayMemoryMode = 'hide' | 'delayed_release' | 'immediate_release';
 export type PluginSortMode = 'custom' | 'usage' | 'added_at' | 'updated_at';
+export type ServiceStartupMode = 'auto' | 'on_demand';
+
+export interface BrandInfo {
+  id: string;
+  app_name: string;
+  display_name_zh: string;
+  display_name_en: string;
+  tagline_zh?: string;
+  tagline_en?: string;
+  data_dir_name: string;
+  autostart_key: string;
+  context_menu_key: string;
+  service_name: string;
+  service_display_name: string;
+  service_pipe_name: string;
+  publisher: string;
+}
+
+export interface ManagedPluginInfo {
+  plugin_id: string;
+  running: boolean;
+  pid?: number;
+  started_at?: string;
+  last_error?: string;
+}
+
+export interface PrivilegeServiceStatus {
+  supported: boolean;
+  binary_available: boolean;
+  installed: boolean;
+  running: boolean;
+  connected: boolean;
+  service_name: string;
+  startup_mode: ServiceStartupMode;
+  version?: string;
+  pid?: number;
+  uptime_seconds?: number;
+  managed_plugins: ManagedPluginInfo[];
+  last_error?: string;
+}
 
 export const DEFAULT_TRAY_MEMORY_MODE: TrayMemoryMode = 'delayed_release';
 
@@ -100,6 +147,8 @@ export interface SettingsPayload {
   tray_memory_mode: TrayMemoryMode;
   explorer_context_menu: boolean;
   auto_accept: boolean;
+  receive_dir: string;
+  auto_save_receive_dir: boolean;
   notification_sound: boolean;
   send_sound: boolean;
   receive_sound: boolean;
@@ -108,6 +157,8 @@ export interface SettingsPayload {
 
 export interface SettingsView extends SettingsPayload {
   has_unsaved_changes: boolean;
+  default_receive_dir?: string;
+  effective_receive_dir?: string;
   configured_lan_address: string;
   effective_lan_address?: string;
   lan_address_candidates: NetworkCandidate[];
@@ -424,4 +475,134 @@ export interface AirDropStatus {
   peers: AirDropPeer[];
   transfers: AirDropTransfer[];
   queued_files: AirDropQueuedFile[];
+}
+
+export interface ProcBridgeBrand {
+  id: string;
+  app_name: string;
+  display_name_zh: string;
+  display_name_en: string;
+  description_zh: string;
+  description_en: string;
+  autostart_key: string;
+  data_dir_name: string;
+}
+
+export interface ProcBridgeDriverStatus {
+  available: boolean;
+  dll_found: boolean;
+  sys_found: boolean;
+  elevated: boolean;
+  detail?: string;
+}
+
+export interface ProcBridgeEngineStatus {
+  running: boolean;
+  mode: string;
+  uptime_seconds: number;
+  relay_port: number;
+  active_connections: number;
+  bytes_up: number;
+  bytes_down: number;
+  matched_packets: number;
+  bypassed_packets: number;
+  blocked_packets: number;
+  rule_count: number;
+  upstream_count: number;
+  driver: ProcBridgeDriverStatus;
+  last_error?: string;
+}
+
+export interface ProcBridgeRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  priority: number;
+  match_type: 'process_name' | 'process_path' | string;
+  pattern: string;
+  protocol: 'tcp' | 'udp' | 'both' | string;
+  remote_port?: string;
+  action: 'proxy' | 'direct' | 'block' | string;
+  upstream_id?: string;
+  sniff_domain: boolean;
+  note?: string;
+}
+
+export interface ProcBridgeUpstream {
+  id: string;
+  name: string;
+  type: 'socks5' | 'http' | string;
+  host: string;
+  port: number;
+  enabled: boolean;
+  is_default: boolean;
+}
+
+export interface ProcBridgeProcess {
+  pid: number;
+  name: string;
+}
+
+export interface ProcBridgeConnection {
+  id: string;
+  protocol: string;
+  pid: number;
+  process_name: string;
+  target_host: string;
+  target_port: number;
+  orig_dst_ip: string;
+  sniffed_by?: string;
+  rule_id: string;
+  rule_name?: string;
+  upstream_id: string;
+  active: boolean;
+  bytes_up: number;
+  bytes_down: number;
+  started_at: string;
+  error?: string;
+}
+
+export interface ProcBridgeStatus {
+  enabled: boolean;
+  display_name: string;
+  sidecar_online: boolean;
+  binary_installed: boolean;
+  api_port: number;
+  brand?: ProcBridgeBrand;
+  engine?: ProcBridgeEngineStatus;
+  rules: ProcBridgeRule[];
+  upstreams: ProcBridgeUpstream[];
+  connections: ProcBridgeConnection[];
+  error?: string;
+}
+
+export interface ProcBridgeTrafficLogConfig {
+  enabled: boolean;
+  granularity: 'hourly' | 'daily' | string;
+  log_dir: string;
+}
+
+export interface ProcBridgeProcessTraffic {
+  name: string;
+  bytes_up: number;
+  bytes_down: number;
+  connections: number;
+}
+
+export interface ProcBridgeTrafficLogEntry {
+  period: string;
+  granularity: string;
+  total_up: number;
+  total_down: number;
+  total_bytes: number;
+  updated_at: string;
+  processes: ProcBridgeProcessTraffic[];
+}
+
+export interface ProcBridgeTrafficSummary {
+  config: ProcBridgeTrafficLogConfig;
+  effective_log_dir: string;
+  current_log_file: string;
+  current: ProcBridgeTrafficLogEntry;
+  history: ProcBridgeTrafficLogEntry[];
 }

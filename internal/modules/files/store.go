@@ -109,6 +109,147 @@ func NewStore(cfg config.FilesConfig) (*Store, error) {
 	return s, nil
 }
 
+// SetReceiveDir updates the active receive directory at runtime so newly
+// received files are written directly into the user-selected folder.
+func (s *Store) SetReceiveDir(dir string) error {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" {
+		return errors.New("receive directory must not be empty")
+	}
+	absDir, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return fmt.Errorf("resolve receive directory: %w", err)
+	}
+	if err := os.MkdirAll(absDir, 0o700); err != nil {
+		return fmt.Errorf("create receive directory: %w", err)
+	}
+	s.mu.Lock()
+	s.receiveDir = absDir
+	s.mu.Unlock()
+	return nil
+}
+
+// ReceiveDir returns the currently configured active receive directory.
+func (s *Store) ReceiveDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.receiveDir
+}
+
+// ReceiveByUploadID returns a snapshot of the receive record associated with uploadID.
+func (s *Store) ReceiveByUploadID(uploadID string) (ReceiveRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rec := range s.receives {
+		if rec.UploadID == uploadID {
+			return rec, true
+		}
+	}
+	return ReceiveRecord{}, false
+}
+
+// ReceiveByID returns a snapshot of a receive record by its ID.
+func (s *Store) ReceiveByID(receiveID string) (ReceiveRecord, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.receives[receiveID]
+	return rec, ok
+}
+
+// RelocateReceive moves an already-received file to targetPath (supporting
+// cross-volume moves), updates the persisted receive record, and returns the updated record.
+func (s *Store) RelocateReceive(receiveID, targetPath string) (ReceiveRecord, error) {
+	trimmed := strings.TrimSpace(targetPath)
+	if trimmed == "" {
+		return ReceiveRecord{}, errors.New("target save path must not be empty")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return ReceiveRecord{}, errors.New("target save path contains null byte")
+	}
+	absTarget, err := filepath.Abs(filepath.Clean(trimmed))
+	if err != nil {
+		return ReceiveRecord{}, fmt.Errorf("resolve target save path: %w", err)
+	}
+	if info, err := os.Lstat(absTarget); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ReceiveRecord{}, errors.New("target save path must not be a symbolic link")
+		}
+		if info.IsDir() {
+			return ReceiveRecord{}, errors.New("target save path must be a file, not a directory")
+		}
+	}
+
+	s.mu.Lock()
+	rec, ok := s.receives[receiveID]
+	if !ok {
+		s.mu.Unlock()
+		return ReceiveRecord{}, os.ErrNotExist
+	}
+	srcPath := rec.Path
+	s.mu.Unlock()
+
+	if strings.TrimSpace(srcPath) == "" {
+		return ReceiveRecord{}, errors.New("received file path is unavailable")
+	}
+	if strings.EqualFold(filepath.Clean(srcPath), filepath.Clean(absTarget)) {
+		return rec, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(absTarget), 0o700); err != nil {
+		return ReceiveRecord{}, fmt.Errorf("create target parent directory: %w", err)
+	}
+	if err := moveFileCrossVolume(srcPath, absTarget); err != nil {
+		return ReceiveRecord{}, fmt.Errorf("move received file: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, ok := s.receives[receiveID]
+	if !ok {
+		return ReceiveRecord{}, os.ErrNotExist
+	}
+	current.Path = absTarget
+	if base := filepath.Base(absTarget); base != "" && base != "." {
+		current.Name = base
+	}
+	s.receives[receiveID] = current
+	if err := s.saveLocked(); err != nil {
+		return ReceiveRecord{}, err
+	}
+	return current, nil
+}
+
+func moveFileCrossVolume(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	tmpDst := dst + ".prismdock-move.tmp"
+	out, err := os.OpenFile(tmpDst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		_ = in.Close()
+		return err
+	}
+	bufPtr := copyBufferPool.Get().(*[]byte)
+	_, copyErr := io.CopyBuffer(out, in, *bufPtr)
+	copyBufferPool.Put(bufPtr)
+	syncErr := out.Sync()
+	closeOutErr := out.Close()
+	closeInErr := in.Close()
+	if copyErr != nil || syncErr != nil || closeOutErr != nil || closeInErr != nil {
+		_ = os.Remove(tmpDst)
+		return errors.Join(copyErr, syncErr, closeOutErr, closeInErr)
+	}
+	if err := os.Rename(tmpDst, dst); err != nil {
+		_ = os.Remove(tmpDst)
+		return err
+	}
+	_ = os.Remove(src)
+	return nil
+}
+
 func (s *Store) CreateShare(paths []string, idempotencyKey string, now time.Time) (Share, error) {
 	return s.createShare(paths, idempotencyKey, now, false)
 }

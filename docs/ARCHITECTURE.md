@@ -55,7 +55,12 @@ Win32/Pipe  │            │ WebView2 /
 
 | 路径 | 职责边界 |
 | --- | --- |
-| `cmd/localbridge` | CLI 参数解析、退出码控制、默认 `GOMEMLIMIT`（未配置时设为 `64 MiB`）、凭据子命令/支持包/单实例 `-share` 与 `-airdrop-send` 入口、信号生命周期与 Windows 多架构 `.syso` 图标资源（`amd64`/`arm64`/`386`） |
+| `cmd/localbridge` | 主桌面应用入口：CLI 参数解析、默认 `GOMEMLIMIT`（`64 MiB`）、加载 `brand.json` 品牌配置与统一用户目录布局（`internal/paths`）、遗留数据平滑迁移、凭据子命令/支持包/单实例 `-share` 与 `-airdrop-send` 入口、信号生命周期与 Windows `.syso` 图标资源 |
+| `cmd/prismdock-service` | 统一 Windows 系统权限服务（`PrismDockService`）：以 `LocalSystem` 运行，支持 `auto`（开机自启）与 `on_demand`（跟随应用按需启动）双模式，通过受 ACL + 256-bit Token 保护的本地 Named Pipe 托管受信任插件侧车（如 PrismFlow/WinDivert 与 AirDrop 服务控制），实现日常零 UAC 弹窗 |
+| `cmd/prismdock-setup` | 纯 Go 自包含 Windows 图形化安装与卸载向导（WebView2 Apple Liquid Glass 界面 + 静默 CLI 模式）：内嵌自解压 ZIP 载荷，支持自选安装目录、文件默认保存目录、自动保存开关、统一权限服务注册、快捷方式与 Windows 卸载注册表集成 |
+| `internal/brand` | 品牌名解耦包（`brand.json` + 编译期 `ldflags`）：驱动窗口/托盘标题、HKCU 自启与右键菜单键名、WebView2/用户数据目录名、系统服务名与命名管道名，默认品牌为 `PrismDock` |
+| `internal/paths` | 统一用户目录路径解析（默认 `%APPDATA%\<DataDirName>\` + 默认下载目录 `Downloads\<DataDirName>` + `portable.flag` 便携模式）与非破坏性历史配置平滑迁移 |
+| `internal/privservice` | 统一权限服务协议、安全校验（插件可执行路径白名单 + 受控系统服务白名单）、Windows SCM/Named Pipe 服务端、客户端与 `/api/v1/system/service/*` 管理模块 |
 | `internal/app` | 依赖组合根（Composition Root），负责实例化存储、模块、聚合模块 `Metadata` 并装配 `device.SetCapabilities` 与 `server` 规则、事件订阅及有序关闭；含 `airdrop_runtime_adapter.go` 将 `airdrop.RuntimeManager` 适配为 `plugins.RuntimeManager` |
 | `internal/config` | 严格版本化 YAML/JSON 配置加载、v0→v1 内存迁移、校验与脱敏诊断结构输出 |
 | `internal/credentials` | 平台凭据保护接口；Windows 使用当前用户 DPAPI + purpose entropy 与 `0600` 原子替换 |
@@ -70,6 +75,8 @@ Win32/Pipe  │            │ WebView2 /
 | `internal/modules/files` | 分享/接收会话持久化、`QuickDigest` 与读锁快路径、流式分片接收（`UploadStream` + 64 KiB `sync.Pool` + 分上传锁与增量哈希）、能力 URL 与自包含 Liquid Glass 移动端页面、路径安全检查、HTTP Range 下载及离线 QR PNG |
 | `internal/modules/plugins` | 扩展市场与插件管理中心：`Store`（内建注册、`data/plugins.json` 原子 `0600` 持久化、多维度排序、拖拽排序、启停事务钩子回滚、声明式 `ConfigSchema` 与 `MarketSettings`）、`RuntimeManager` 契约与通用 `GenericSidecarRuntimeManager`、`plugins-manifest.json` 解析、HTTPS+镜像前缀校验、流式 SHA-256 下载与 Zip-Slip/符号链接安全解压 |
 | `internal/modules/airdrop` | Apple AirDrop Sidecar 模块：Windows `\\.\pipe\nekodrop` JSON-lines 控制客户端、运行时自动发现、三层网卡 OEM 驱动强制还原（管道 `stop` / `--give-back` / `restore.ps1`）、`RuntimeManager`（就地部署 `<exeDir>/plugins/airdrop`、在线下载/本地导入、UAC 提权安装/修复/卸载、独立版服务保护与 `nekodrop.exe` 冲突探测）、SSE 实时推送与安全接收路径校验 |
+| `internal/modules/procbridge` | ProcBridge 进程级透明代理 Sidecar 模块：通过可注入客户端对接独立 `procbridge.exe` 本地回环 HTTP API（支持按需 `ShellExecuteExW` 提权启动与 `POST /api/v1/shutdown` 优雅回收）、挂载 `GenericSidecarRuntimeManager`（`<exeDir>/plugins/procbridge`），面向前端提供规则/上游/进程选择/实时连接接口 |
+| `plugins/ProcBridge` | 独立可运行、命名配置解耦的纯 Go (`CGO_ENABLED=0`) Windows 进程透明代理软件（WHQL 签名 WinDivert 2.2 + 按进程 Fake-IP DNS `198.19.0.0/16` + TLS SNI/HTTP Host 嗅探 + SOCKS5 TCP/UDP + 独立 Liquid Glass 控制台与打包脚本） |
 | `internal/modules/settings` | 非敏感 GUI/原生设置（含 `tray_memory_mode`）的原子 JSON 持久化、损坏备份恢复与事务性变更监听通知 |
 | `internal/modules/device` | 设备身份、显式配对、版本化对端注册表（v4 DPAPI 密文）、Token 轮换、聚合能力注入（`SetCapabilities`）与可选 UDP 发现 |
 | `internal/modules/sync` | 同步任务只读查询接口（包装出站剪贴板投递）与模块能力自声明 |

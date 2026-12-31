@@ -16,6 +16,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 )
 
 type Server struct {
@@ -98,7 +100,10 @@ func NewWithTLS(address string, readTimeout, writeTimeout, idleTimeout time.Dura
 	s := &Server{logger: logger, runtimeInfo: RuntimeInfo{Version: "dev"}, tlsEnabled: tlsConfig.Enabled, tlsFingerprint: tlsConfig.Fingerprint}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/system/health", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "localbridge", "time": time.Now().UTC(), "request_id": requestIDFrom(r)})
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "service": "localbridge", "brand": brand.Current().AppName, "time": time.Now().UTC(), "request_id": requestIDFrom(r)})
+	})
+	mux.HandleFunc("GET /api/v1/system/brand", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, brand.Current())
 	})
 	mux.HandleFunc("GET /api/v1/system/capabilities", func(w http.ResponseWriter, r *http.Request) {
 		info := s.runtimeInfo
@@ -345,7 +350,7 @@ func newRequestID() string {
 
 func authentication(s *Server, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.authToken == "" || r.URL.Path == "/api/v1/system/health" || s.isPublicPath(r.URL.Path) || (s.isLocalManagementPath(r.URL.Path) && requestIsLoopback(r)) {
+		if s.authToken == "" || r.URL.Path == "/api/v1/system/health" || r.URL.Path == "/api/v1/system/brand" || s.isPublicPath(r.URL.Path) || (s.isLocalManagementPath(r.URL.Path) && requestIsLoopback(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -387,7 +392,7 @@ func isBaseWebPath(path string) bool {
 }
 
 func isBaseSystemQuietPath(path string) bool {
-	return path == "/api/v1/system/health" || path == "/api/v1/system/capabilities"
+	return path == "/api/v1/system/health" || path == "/api/v1/system/brand" || path == "/api/v1/system/capabilities"
 }
 
 func matchPathOrPrefix(path string, paths, prefixes []string) bool {

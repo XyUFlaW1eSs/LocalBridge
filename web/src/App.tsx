@@ -1,6 +1,6 @@
 import type { ComponentType, JSX } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { fetchPlugins, fetchReceives, fetchSettings } from './api/client';
+import { fetchBrand, fetchPlugins, fetchReceives, fetchSettings } from './api/client';
 import brandLogoUrl from './assets/logo.png';
 import { ConfirmModal } from './components/ConfirmModal';
 import { Icon } from './components/Icons';
@@ -50,6 +50,7 @@ export function App() {
   const [locale, setLocale] = useState<Locale>(() => loadLocale());
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
+  const [brandName, setBrandName] = useState<string>('PrismDock');
   const [lanBaseURL, setLanBaseURL] = useState('');
   const [lanDisplayAddress, setLanDisplayAddress] = useState('');
   const [settingsRevision, setSettingsRevision] = useState(0);
@@ -59,6 +60,8 @@ export function App() {
     hasUnsavedSettings: false,
     airdropEnabled: false,
     airdropPendingReceives: 0,
+    procbridgeEnabled: false,
+    procbridgeActiveConns: 0,
   });
 
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -83,6 +86,10 @@ export function App() {
     document.documentElement.lang = locale;
     saveLocale(locale);
   }, [locale]);
+
+  useEffect(() => {
+    document.title = brandName;
+  }, [brandName]);
 
   useEffect(() => {
     if (!isDesktop) return;
@@ -163,7 +170,9 @@ export function App() {
         next.activeTransfers === prev.activeTransfers &&
         next.hasUnsavedSettings === prev.hasUnsavedSettings &&
         next.airdropEnabled === prev.airdropEnabled &&
-        next.airdropPendingReceives === prev.airdropPendingReceives
+        next.airdropPendingReceives === prev.airdropPendingReceives &&
+        next.procbridgeEnabled === prev.procbridgeEnabled &&
+        next.procbridgeActiveConns === prev.procbridgeActiveConns
       ) {
         return prev;
       }
@@ -173,12 +182,14 @@ export function App() {
 
   const handlePluginsSynced = useCallback((syncedPlugins: PluginItem[]) => {
     const airdropPlugin = syncedPlugins.find((p) => p.id === 'airdrop');
-    const nextEnabled = Boolean(airdropPlugin?.enabled);
+    const pbPlugin = syncedPlugins.find((p) => p.id === 'procbridge');
+    const nextAirDrop = Boolean(airdropPlugin?.enabled);
+    const nextPB = Boolean(pbPlugin?.enabled);
     setBadgeContext((prev) => {
-      if (prev.airdropEnabled === nextEnabled) {
+      if (prev.airdropEnabled === nextAirDrop && prev.procbridgeEnabled === nextPB) {
         return prev;
       }
-      return { ...prev, airdropEnabled: nextEnabled };
+      return { ...prev, airdropEnabled: nextAirDrop, procbridgeEnabled: nextPB };
     });
   }, []);
 
@@ -202,6 +213,15 @@ export function App() {
     let cancelled = false;
     const bootstrap = async () => {
       try {
+        void fetchBrand()
+          .then((b) => {
+            if (!cancelled && b?.app_name) {
+              setBrandName(b.app_name);
+            }
+          })
+          .catch(() => {
+            // Keep default brand name when endpoint is unavailable in tests.
+          });
         const [settingsRes, receivesRes, pluginsRes] = await Promise.all([
           fetchSettings(),
           fetchReceives(),
@@ -217,6 +237,7 @@ export function App() {
         }
 
         const airdropPlugin = (pluginsRes.plugins || []).find((p) => p.id === 'airdrop');
+        const pbPlugin = (pluginsRes.plugins || []).find((p) => p.id === 'procbridge');
         const uploads = receivesRes.uploads || [];
         setBadgeContext((prev) => ({
           pendingApprovals: viewSyncedUploadsRef.current
@@ -230,6 +251,8 @@ export function App() {
             : Boolean(settingsRes.has_unsaved_changes),
           airdropEnabled: Boolean(airdropPlugin?.enabled),
           airdropPendingReceives: prev.airdropPendingReceives,
+          procbridgeEnabled: Boolean(pbPlugin?.enabled),
+          procbridgeActiveConns: prev.procbridgeActiveConns,
         }));
         setConnectionState('connected');
       } catch (err) {
@@ -333,7 +356,7 @@ export function App() {
                 />
               </div>
               <div class="brand-text">
-                <span class="brand-name">{t(locale, 'appTitle')}</span>
+                <span class="brand-name">{brandName || t(locale, 'appTitle')}</span>
                 <span class="brand-sub">{t(locale, 'appSubtitle')}</span>
               </div>
             </div>

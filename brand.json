@@ -1,0 +1,15 @@
+{
+  "id": "prismdock",
+  "app_name": "PrismDock",
+  "display_name_zh": "PrismDock",
+  "display_name_en": "PrismDock",
+  "tagline_zh": "局域网高效协同与传输工作台",
+  "tagline_en": "Local-First LAN Collaboration Hub",
+  "data_dir_name": "PrismDock",
+  "autostart_key": "PrismDock",
+  "context_menu_key": "PrismDockShare",
+  "service_name": "PrismDockService",
+  "service_display_name": "PrismDock Privilege Service",
+  "service_pipe_name": "prismdock-service",
+  "publisher": "PrismDock"
+}

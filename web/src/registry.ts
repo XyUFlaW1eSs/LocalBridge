@@ -16,6 +16,8 @@ export interface ToolBadgeContext {
   hasUnsavedSettings: boolean;
   airdropEnabled: boolean;
   airdropPendingReceives: number;
+  procbridgeEnabled?: boolean;
+  procbridgeActiveConns?: number;
 }
 
 export interface ToolViewProps {
@@ -89,6 +91,15 @@ export const TOOL_REGISTRY: readonly ToolModule[] = [
     labelKey: 'toolClipboard',
     icon: 'clipboard',
     load: () => import('./views/ClipboardView'),
+  },
+  {
+    id: 'procbridge',
+    routeHashes: ['procbridge'],
+    defaultHash: 'procbridge',
+    labelKey: 'toolProcBridge',
+    icon: 'procbridge',
+    badgeCount: (ctx) => ctx.procbridgeActiveConns ?? 0,
+    load: () => import('./views/ProcBridgeView'),
   },
   {
     id: 'plugins',

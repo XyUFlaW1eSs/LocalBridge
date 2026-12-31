@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
+	"github.com/XyUFlaW1eSs/LocalBridge/internal/brand"
 	webview2 "github.com/jchv/go-webview2"
 	"golang.org/x/sys/windows"
 )
@@ -250,26 +253,76 @@ func (h *windowsHost) Stop(ctx context.Context) error {
 	}
 }
 
+func isCurrentProcessElevated() bool {
+	var token windows.Token
+	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
+		return false
+	}
+	defer token.Close()
+	return token.IsElevated()
+}
+
+func (h *windowsHost) createWebViewWithRetry() webview2.WebView {
+	primaryPath := resolveWebViewDataPath(
+		os.Getenv("LOCALAPPDATA"),
+		os.Getenv("APPDATA"),
+		os.TempDir(),
+		isCurrentProcessElevated(),
+	)
+	attempts := []struct {
+		path  string
+		delay time.Duration
+	}{
+		{path: primaryPath, delay: 0},
+		{path: primaryPath, delay: 250 * time.Millisecond},
+		{path: sessionWebViewDataPath(primaryPath, os.Getpid()), delay: 150 * time.Millisecond},
+	}
+
+	for i, att := range attempts {
+		if att.delay > 0 {
+			time.Sleep(att.delay)
+		}
+		h.mu.Lock()
+		aborted := h.stopping || h.releasing
+		h.mu.Unlock()
+		if aborted {
+			return nil
+		}
+		if err := os.MkdirAll(att.path, 0o700); err != nil && h.logger != nil {
+			h.logger.Warn("prepare WebView2 data dir failed", "attempt", i+1, "error", err)
+		}
+		view := webview2.NewWithOptions(webview2.WebViewOptions{
+			Debug:     false,
+			AutoFocus: true,
+			DataPath:  att.path,
+			WindowOptions: webview2.WindowOptions{
+				Title:  brand.Current().AppName,
+				Width:  1320,
+				Height: 840,
+				IconId: appIconResourceID,
+				Center: true,
+			},
+		})
+		if view != nil {
+			if i > 0 && h.logger != nil {
+				h.logger.Info("WebView2 initialized on retry", "attempt", i+1)
+			}
+			return view
+		}
+	}
+	return nil
+}
+
 func (h *windowsHost) run(ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	view := webview2.NewWithOptions(webview2.WebViewOptions{
-		Debug:     false,
-		AutoFocus: true,
-		WindowOptions: webview2.WindowOptions{
-			Title:  "LocalBridge",
-			Width:  1320,
-			Height: 840,
-			IconId: appIconResourceID,
-			Center: true,
-		},
-	})
+	view := h.createWebViewWithRetry()
 	if view == nil {
 		if h.trayMemory != nil {
 			h.trayMemory.OnReleased()
 		}
-		h.finishStart(errors.New("WebView2 runtime is unavailable"), ready)
+		h.finishStart(errors.New("WebView2 runtime is unavailable or user data folder is locked"), ready)
 		return
 	}
 	hwnd := uintptr(view.Window())

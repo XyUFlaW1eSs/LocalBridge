@@ -1,0 +1,13 @@
+# Build, runtime driver & packaging outputs
+/dist/
+/driver/
+*.exe
+*.dll
+*.sys
+*.zip
+*.sha256
+*.test
+*.out
+*.log
+api.token
+config.json

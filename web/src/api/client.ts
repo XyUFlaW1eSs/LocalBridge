@@ -2,15 +2,24 @@ import type {
   AirDropRestoreResult,
   AirDropStatus,
   AirDropTransfer,
+  BrandInfo,
   ClipboardStatusResponse,
   MarketSettings,
   PluginCatalogResponse,
   PluginItem,
   PluginRuntimeStatus,
   PluginSortMode,
+  PrivilegeServiceStatus,
+  ProcBridgeProcess,
+  ProcBridgeRule,
+  ProcBridgeStatus,
+  ProcBridgeTrafficLogConfig,
+  ProcBridgeTrafficSummary,
+  ProcBridgeUpstream,
   QRPayload,
   ReceiveRecord,
   ReceiverInfo,
+  ServiceStartupMode,
   SettingsPayload,
   SettingsView,
   ShareItem,
@@ -48,6 +57,58 @@ export async function apiFetch<T = unknown>(path: string, options: RequestInit =
     throw new ApiError(msg, response.status, requestId, code);
   }
   return body as T;
+}
+
+export function fetchBrand(): Promise<BrandInfo> {
+  return apiFetch('/api/v1/system/brand');
+}
+
+export function fetchPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service');
+}
+
+export function installPrivilegeService(
+  startupMode: ServiceStartupMode
+): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/install', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ startup_mode: startupMode }),
+  });
+}
+
+export function uninstallPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/uninstall', { method: 'POST' });
+}
+
+export function startPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/start', { method: 'POST' });
+}
+
+export function stopPrivilegeService(): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/stop', { method: 'POST' });
+}
+
+export function setPrivilegeServiceMode(
+  startupMode: ServiceStartupMode
+): Promise<PrivilegeServiceStatus> {
+  return apiFetch('/api/v1/system/service/mode', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ startup_mode: startupMode }),
+  });
+}
+
+export function pickReceiveDir(): Promise<{ selected: boolean; path: string }> {
+  return apiFetch('/api/v1/settings/pick-receive-dir', { method: 'POST' });
+}
+
+export function saveReceiveAs(
+  receiveId: string
+): Promise<{ selected: boolean; receive: ReceiveRecord }> {
+  return apiFetch(`/api/v1/files/receives/${encodeURIComponent(receiveId)}/save-as`, {
+    method: 'POST',
+  });
 }
 
 export function fetchShares(): Promise<{ shares: ShareItem[] }> {
@@ -618,5 +679,99 @@ export function importAppleContacts(fileOrPath: File | string): Promise<AirDropS
   return apiFetch('/api/v1/airdrop/identity/import-contacts', {
     method: 'POST',
     body: form,
+  });
+}
+
+// ── ProcBridge Per-Process Proxy API ─────────────────────────────────────────
+
+export function fetchProcBridgeStatus(): Promise<ProcBridgeStatus> {
+  return apiFetch('/api/v1/procbridge/status');
+}
+
+export function startProcBridgeSidecar(elevate = false): Promise<{ ok: boolean }> {
+  return apiFetch('/api/v1/procbridge/sidecar/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ elevate }),
+  });
+}
+
+export function stopProcBridgeSidecar(): Promise<{ ok: boolean }> {
+  return apiFetch('/api/v1/procbridge/sidecar/stop', { method: 'POST' });
+}
+
+export function startProcBridgeEngine(): Promise<{ ok: boolean }> {
+  return apiFetch('/api/v1/procbridge/engine/start', { method: 'POST' });
+}
+
+export function stopProcBridgeEngine(): Promise<{ ok: boolean }> {
+  return apiFetch('/api/v1/procbridge/engine/stop', { method: 'POST' });
+}
+
+export function reloadProcBridgeEngine(): Promise<{ ok: boolean }> {
+  return apiFetch('/api/v1/procbridge/engine/reload', { method: 'POST' });
+}
+
+export function elevateProcBridge(): Promise<{ ok: boolean }> {
+  return apiFetch('/api/v1/procbridge/engine/elevate', { method: 'POST' });
+}
+
+export function createProcBridgeRule(rule: Partial<ProcBridgeRule>): Promise<{ rules: ProcBridgeRule[] }> {
+  return apiFetch('/api/v1/procbridge/rules', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(rule),
+  });
+}
+
+export function updateProcBridgeRule(id: string, rule: ProcBridgeRule): Promise<{ rules: ProcBridgeRule[] }> {
+  return apiFetch(`/api/v1/procbridge/rules/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(rule),
+  });
+}
+
+export function deleteProcBridgeRule(id: string): Promise<{ rules: ProcBridgeRule[] }> {
+  return apiFetch(`/api/v1/procbridge/rules/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function createProcBridgeUpstream(up: Partial<ProcBridgeUpstream>): Promise<{ upstreams: ProcBridgeUpstream[] }> {
+  return apiFetch('/api/v1/procbridge/upstreams', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(up),
+  });
+}
+
+export function deleteProcBridgeUpstream(id: string): Promise<{ upstreams: ProcBridgeUpstream[] }> {
+  return apiFetch(`/api/v1/procbridge/upstreams/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+}
+
+export function testProcBridgeUpstream(id: string): Promise<{ ok: boolean; latency_ms: number; error?: string }> {
+  return apiFetch(`/api/v1/procbridge/upstreams/${encodeURIComponent(id)}/test`, {
+    method: 'POST',
+  });
+}
+
+export function fetchProcBridgeProcesses(): Promise<{ processes: ProcBridgeProcess[] }> {
+  return apiFetch('/api/v1/procbridge/processes');
+}
+
+export function fetchProcBridgeTraffic(): Promise<ProcBridgeTrafficSummary> {
+  return apiFetch('/api/v1/procbridge/traffic');
+}
+
+export function updateProcBridgeTrafficConfig(
+  cfg: ProcBridgeTrafficLogConfig
+): Promise<ProcBridgeTrafficSummary> {
+  return apiFetch('/api/v1/procbridge/traffic/config', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
   });
 }

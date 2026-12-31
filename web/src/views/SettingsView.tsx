@@ -3,13 +3,22 @@ import {
   ApiError,
   applyRuntimeSettings as apiApplyRuntimeSettings,
   discardRuntimeSettings as apiDiscardRuntimeSettings,
+  fetchPrivilegeService,
   fetchSettings,
+  installPrivilegeService,
+  pickReceiveDir,
   resetRuntimeSettings as apiResetRuntimeSettings,
   saveSettings as apiSaveSettings,
+  setPrivilegeServiceMode,
+  startPrivilegeService,
+  stopPrivilegeService,
+  uninstallPrivilegeService,
 } from '../api/client';
 import type { ToolViewProps } from '../registry';
 import {
   normalizeTrayMemoryMode,
+  type PrivilegeServiceStatus,
+  type ServiceStartupMode,
   type SettingsPayload,
   type SettingsView as SettingsViewData,
   type TrayMemoryMode,
@@ -23,6 +32,7 @@ type BooleanSettingKey =
   | 'minimize_to_tray'
   | 'explorer_context_menu'
   | 'auto_accept'
+  | 'auto_save_receive_dir'
   | 'notification_sound'
   | 'send_sound'
   | 'receive_sound';
@@ -62,6 +72,11 @@ export const TRAY_MEMORY_MODE_OPTIONS: ReadonlyArray<{
 const TRANSFER_SETTINGS: SettingToggleSpec[] = [
   { key: 'auto_accept', labelKey: 'settingAutoAccept', descKey: 'settingAutoAcceptDesc' },
   {
+    key: 'auto_save_receive_dir',
+    labelKey: 'settingAutoSaveReceiveDir',
+    descKey: 'settingAutoSaveReceiveDirDesc',
+  },
+  {
     key: 'notification_sound',
     labelKey: 'settingNotificationSound',
     descKey: 'settingNotificationSoundDesc',
@@ -81,6 +96,9 @@ export function buildSettingsPayload(
     tray_memory_mode: normalizeTrayMemoryMode(current?.tray_memory_mode),
     explorer_context_menu: Boolean(current?.explorer_context_menu),
     auto_accept: Boolean(current?.auto_accept),
+    receive_dir: current?.receive_dir ?? '',
+    auto_save_receive_dir:
+      current?.auto_save_receive_dir === undefined ? true : Boolean(current.auto_save_receive_dir),
     notification_sound: Boolean(current?.notification_sound),
     send_sound: Boolean(current?.send_sound),
     receive_sound: Boolean(current?.receive_sound),
@@ -99,6 +117,9 @@ export default function SettingsView({
 }: ToolViewProps) {
   const [settings, setSettings] = useState<SettingsViewData | null>(null);
   const [settingsBusy, setSettingsBusy] = useState(false);
+  const [privSvc, setPrivSvc] = useState<PrivilegeServiceStatus | null>(null);
+  const [privSvcBusy, setPrivSvcBusy] = useState(false);
+  const [desiredSvcMode, setDesiredSvcMode] = useState<ServiceStartupMode>('auto');
   const settingsBusyRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -118,6 +139,17 @@ export default function SettingsView({
         notify(err instanceof Error ? err.message : String(err), 'error');
       }
     })();
+    void fetchPrivilegeService()
+      .then((svc) => {
+        if (!mountedRef.current) return;
+        setPrivSvc(svc);
+        if (svc.startup_mode === 'auto' || svc.startup_mode === 'on_demand') {
+          setDesiredSvcMode(svc.startup_mode);
+        }
+      })
+      .catch(() => {
+        // Optional endpoint in minimal mocks.
+      });
 
     return () => {
       mountedRef.current = false;
@@ -195,6 +227,65 @@ export default function SettingsView({
       (updated) =>
         t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
     );
+  };
+
+  const handleBrowseReceiveDir = async () => {
+    if (controlsDisabled) return;
+    try {
+      const res = await pickReceiveDir();
+      if (!mountedRef.current || !res.selected || !res.path) return;
+      void runSettingsAction(
+        () => apiApplyRuntimeSettings(buildSettingsPayload(settings, { receive_dir: res.path })),
+        (updated) =>
+          t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
+      );
+    } catch (err) {
+      if (!mountedRef.current) return;
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    }
+  };
+
+  const handleResetReceiveDir = () => {
+    if (controlsDisabled) return;
+    void runSettingsAction(
+      () => apiApplyRuntimeSettings(buildSettingsPayload(settings, { receive_dir: '' })),
+      (updated) =>
+        t(locale, updated.has_unsaved_changes ? 'settingsAppliedUnsaved' : 'settingsAppliedSynced')
+    );
+  };
+
+  const runPrivServiceAction = async (
+    action: () => Promise<PrivilegeServiceStatus>,
+    successMsg: string
+  ) => {
+    if (privSvcBusy) return;
+    setPrivSvcBusy(true);
+    try {
+      const updated = await action();
+      if (!mountedRef.current) return;
+      setPrivSvc(updated);
+      if (updated.startup_mode === 'auto' || updated.startup_mode === 'on_demand') {
+        setDesiredSvcMode(updated.startup_mode);
+      }
+      notify(successMsg, 'success');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      notify(err instanceof Error ? err.message : String(err), 'error');
+    } finally {
+      if (mountedRef.current) {
+        setPrivSvcBusy(false);
+      }
+    }
+  };
+
+  const handlePrivServiceModeChange = (mode: ServiceStartupMode) => {
+    setDesiredSvcMode(mode);
+    if (privSvc?.installed) {
+      void runPrivServiceAction(
+        () => setPrivilegeServiceMode(mode),
+        t(locale, 'privServiceModeUpdatedToast')
+      );
+    }
   };
 
   const handleSave = () => {
@@ -347,9 +438,167 @@ export default function SettingsView({
       <section class="settings-group">
         <h2 class="group-heading">{t(locale, 'settingsGroupTransfer')}</h2>
         <div class="glass-card settings-card">
+          <div class="setting-row setting-row-select">
+            <div class="setting-copy">
+              <label class="setting-name" for="setting-receive_dir">
+                {t(locale, 'settingReceiveDir')}
+              </label>
+              <div class="setting-desc">{t(locale, 'settingReceiveDirDesc')}</div>
+            </div>
+            <div class="setting-path-controls">
+              <input
+                id="setting-receive_dir"
+                type="text"
+                class="setting-path-input"
+                value={settings?.receive_dir || settings?.effective_receive_dir || ''}
+                placeholder={
+                  settings?.default_receive_dir || t(locale, 'settingReceiveDirPlaceholder')
+                }
+                readOnly
+              />
+              <button
+                type="button"
+                class="btn btn-secondary btn-xs"
+                disabled={controlsDisabled}
+                onClick={() => void handleBrowseReceiveDir()}
+              >
+                {t(locale, 'settingReceiveDirBrowse')}
+              </button>
+              {Boolean(settings?.receive_dir) && (
+                <button
+                  type="button"
+                  class="btn btn-secondary btn-xs"
+                  disabled={controlsDisabled}
+                  onClick={handleResetReceiveDir}
+                >
+                  {t(locale, 'settingReceiveDirReset')}
+                </button>
+              )}
+            </div>
+          </div>
           {TRANSFER_SETTINGS.map(renderToggleRow)}
         </div>
       </section>
+
+      {privSvc && privSvc.supported && (
+        <section class="settings-group">
+          <h2 class="group-heading">{t(locale, 'settingsGroupPrivilegeService')}</h2>
+          <div class="glass-card settings-card">
+            <div class="setting-row setting-row-select">
+              <div class="setting-copy">
+                <div class="setting-name">
+                  {t(locale, 'privServiceNameLabel')} · <code>{privSvc.service_name}</code>
+                </div>
+                <div class="setting-desc">
+                  {privSvc.binary_available
+                    ? t(locale, 'privServiceDesc')
+                    : t(locale, 'privServiceBinaryMissing')}
+                </div>
+              </div>
+              <div class="setting-path-controls">
+                <span
+                  class={`status-pill ${
+                    privSvc.running
+                      ? 'status-ok'
+                      : privSvc.installed
+                        ? 'status-warn'
+                        : 'status-neutral'
+                  }`}
+                >
+                  {privSvc.running
+                    ? t(locale, 'privServiceRunning')
+                    : privSvc.installed
+                      ? t(locale, 'privServiceStopped')
+                      : t(locale, 'privServiceNotInstalled')}
+                </span>
+                {!privSvc.installed ? (
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-xs"
+                    disabled={privSvcBusy || !privSvc.binary_available}
+                    onClick={() =>
+                      void runPrivServiceAction(
+                        () => installPrivilegeService(desiredSvcMode),
+                        t(locale, 'privServiceInstalledToast')
+                      )
+                    }
+                  >
+                    {t(locale, 'privServiceInstallBtn')}
+                  </button>
+                ) : (
+                  <>
+                    {privSvc.running ? (
+                      <button
+                        type="button"
+                        class="btn btn-secondary btn-xs"
+                        disabled={privSvcBusy}
+                        onClick={() =>
+                          void runPrivServiceAction(
+                            () => stopPrivilegeService(),
+                            t(locale, 'privServiceStoppedToast')
+                          )
+                        }
+                      >
+                        {t(locale, 'privServiceStopBtn')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-xs"
+                        disabled={privSvcBusy}
+                        onClick={() =>
+                          void runPrivServiceAction(
+                            () => startPrivilegeService(),
+                            t(locale, 'privServiceStartedToast')
+                          )
+                        }
+                      >
+                        {t(locale, 'privServiceStartBtn')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      class="btn btn-danger-ghost btn-xs"
+                      disabled={privSvcBusy}
+                      onClick={() =>
+                        void runPrivServiceAction(
+                          () => uninstallPrivilegeService(),
+                          t(locale, 'privServiceUninstalledToast')
+                        )
+                      }
+                    >
+                      {t(locale, 'privServiceUninstallBtn')}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-select">
+              <div class="setting-copy">
+                <label class="setting-name" for="setting-priv_service_mode">
+                  {t(locale, 'privServiceModeLabel')}
+                </label>
+                <div class="setting-desc">{t(locale, 'privServiceModeDesc')}</div>
+              </div>
+              <select
+                id="setting-priv_service_mode"
+                class="address-select"
+                value={desiredSvcMode}
+                disabled={privSvcBusy}
+                onChange={(e) =>
+                  handlePrivServiceModeChange(
+                    e.currentTarget.value === 'on_demand' ? 'on_demand' : 'auto'
+                  )
+                }
+              >
+                <option value="auto">{t(locale, 'privServiceModeAuto')}</option>
+                <option value="on_demand">{t(locale, 'privServiceModeOnDemand')}</option>
+              </select>
+            </div>
+          </div>
+        </section>
+      )}
 
       <div class="settings-action-bar">
         <button
