@@ -1,141 +1,126 @@
-# LocalBridge
+<div align="center">
 
-Language: [English](README.md) · [简体中文](docs/README.zh-CN.md)
+<img src="web/src/assets/logo.png" width="88" height="88" alt="PrismDock Logo" />
 
-LocalBridge (`Su~`) is a lightweight, local-first LAN collaboration and file-transfer tool for Windows and iPhone/iPad. It bridges text clipboard sync via iPhone Shortcuts and bidirectional file transfer via an embedded Web GUI, QR codes, and resumable HTTP transfers—with no cloud account or relay service required.
+# PrismDock
 
-## What it does
+**Local-First Windows Collaboration & Transfer Hub**
 
-```text
-iPhone Shortcut --HTTP POST--> LocalBridge on Windows --Win32--> Windows Clipboard
-iPhone Shortcut <--HTTP GET--- LocalBridge on Windows <--Win32-- Windows Clipboard
-```
+Fast LAN file transfer, Apple AirDrop for Windows, iPhone clipboard sync, and PrismFlow per-process proxy — all in one lightweight desktop app, with no cloud account required.
 
-- **Clipboard sync**:
-  - `POST /api/v1/clipboard` accepts UTF-8 text from an iPhone Shortcut or paired peer.
-  - `GET /api/v1/clipboard/latest` returns the latest item for the Pull Shortcut.
-  - A Windows watcher polls the Win32 clipboard sequence number and deduplicates updates with SHA-256 hashes to prevent feedback loops.
-  - Paired LocalBridge desktop peers can forward local clipboard events over a best-effort authenticated path.
-- **File sharing & receiving**:
-  - Embedded Web GUI at `http://127.0.0.1:38899/app/` (with File Sharing, Receive History, and Settings).
-  - Multi-file share sessions with 256-bit capability URLs, offline-generated PNG QR codes, HTTP `Range` downloads, and browser-safe multipart uploads (`files.share_dir`, never exposing local source paths).
-  - Resumable chunked uploads from mobile browsers (`Content-Range`), configurable receive approval (`auto_accept`), and persistent grouped receive history.
-- **Windows desktop integration**:
-  - Pure-Go WebView2 borderless native host window (falls back to system browser when WebView2 is unavailable), system tray with configurable `tray_memory_mode`, per-user HKCU startup & cascading Explorer context menu (`使用 LocalBridge 发送` -> LAN File Transfer / AirDrop) with single-instance handoff (`-share` / `-airdrop-send`), and transfer-completion notifications.
-- **Plugin Marketplace & AirDrop sidecar**:
-  - Extensible Plugin Center (`#plugins`) supporting `plugins-manifest.json` catalog discovery, HTTPS-only mirror prefixes, streaming SHA-256 verification, safe ZIP import, and declarative plugin configuration forms.
-  - Optional Apple AirDrop sidecar integration (`#airdrop`) with on-demand or concurrent Wi-Fi modes, Apple ID certificate sign-in / Mac import, and multi-layer automatic Windows OEM Wi-Fi driver restoration on disable, reset, uninstall, or exit.
+[English](README.md) · [简体中文](docs/README.zh-CN.md)
 
-Runtime logs are printed to the console without logging clipboard contents, credentials, or capability tokens.
+[![Latest Release](https://img.shields.io/github/v/release/XyUFlaW1eSs/PrismDock?label=Download&color=0a84ff)](https://github.com/XyUFlaW1eSs/PrismDock/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20(x64)-0078d4)](https://github.com/XyUFlaW1eSs/PrismDock/releases)
+[![License](https://img.shields.io/badge/License-MIT-34c759)](LICENSE)
 
-## Release options & Plugin Marketplace
+</div>
 
-LocalBridge provides two release packages on [GitHub Releases](https://github.com/XyUFlaW1eSs/LocalBridge/releases):
+---
 
-| Package | Archive | Contents & License | Best For |
-| --- | --- | --- | --- |
-| **Lite** | `localbridge-<version>.zip` | Pure-Go `localbridge.exe`, config templates, and Shortcut guides (**MIT** only) | Users who only need Clipboard + LAN File Transfer, or prefer to install AirDrop on demand |
-| **Full** | `localbridge-<version>-full.zip` | Everything in **Lite** plus pre-bundled `plugins/airdrop/` offline runtime and `THIRD_PARTY_NOTICES.md` | One-stop offline AirDrop setup without downloading the plugin archive separately |
+## Why PrismDock?
 
-### AirDrop runtime setup & lifecycle workflows
+PrismDock connects your Windows PC with iPhone, iPad, Mac, and other local devices directly over your private network—keeping your files, clipboard, and settings completely local.
 
-Open **Plugins** (`#plugins`) and click **AirDrop** to manage its runtime without touching system files manually:
+### Key Features
 
-1. **Offline bundled setup (Full package)**: LocalBridge automatically detects `plugins/airdrop/` next to `localbridge.exe` (`bundled_uninitialized`). Click **Initialize (UAC)** to grant administrator approval once—LocalBridge validates the path, hardens directory ACLs, signs and registers the register-proxy driver, configures AirDrop firewall rules, and starts `NekoDropService`.
-2. **One-click online download (Lite package)**: Click **Download Runtime** to fetch the verified runtime package from `plugins-manifest.json`. You can configure an optional HTTPS mirror prefix (such as `https://gh-proxy.com/`) and an optional SHA-256 digest; all remote URLs require `https://`, downloads are verified with streaming SHA-256, and ZIP extraction blocks Zip-Slip traversal and symlinks.
-3. **Local ZIP import**: Download `localbridge-plugin-airdrop-<version>-win-x64.zip` separately and click **Import Local ZIP** (optionally providing the `.sha256` checksum) to install offline.
-4. **External NekoDrop coexistence & conflict protection**:
-   - If a standalone `NekoDropService` is already installed on your PC (outside `plugins/airdrop`), LocalBridge detects and reuses it safely (`external_nekodrop`) without modifying or uninstalling it unless you explicitly confirm **Switch to Bundled Runtime** or force removal.
-   - If the standalone `nekodrop.exe` desktop client is running at the same time, LocalBridge reports a `conflict` warning so the two apps do not compete for the control pipe or Wi-Fi adapter—close standalone `nekodrop.exe` and click **Refresh**.
-5. **Path repair, uninstall & Wi-Fi restore**: If you move the LocalBridge folder (`path_mismatch`), click **Repair Service (UAC)** to re-register the service path and certificates. **Uninstall** restores Windows OEM Wi-Fi drivers first, removes the service/drivers/certificates/firewall rules, resets directory ACLs, and optionally deletes `plugins/airdrop/` (standalone `restore-wifi.cmd` and `uninstall-airdrop.cmd` are also included inside `plugins/airdrop/`).
+- **Instant LAN File Sharing & Receiving**
+  - Drop files into PrismDock—or right-click any file in Windows File Explorer (**Send with PrismDock**)—to generate a local QR code and link.
+  - Phones and tablets can download or upload directly in their browser with resumable transfers—no companion mobile app needed.
+  - **Flexible Save Control**: Pick any default save folder at any time, or turn off **Auto-Save** to get a native Windows **Save As** dialog whenever a file arrives (you can also re-save any file later from Receive History).
+  - Optional receive approval so incoming transfers wait for your confirmation.
 
-## Quick start on Windows
+- **Apple AirDrop on Windows** *(Plugin)*
+  - Send and receive files directly with nearby iPhone, iPad, and Mac devices, including directly from the Windows right-click menu.
+  - Supports on-demand and dual-adapter concurrent Wi-Fi modes, Apple ID certificate sign-in / Mac import, and automatic Windows OEM Wi-Fi driver restoration whenever disabled, reset, uninstalled, or closed.
 
-Requirements: Go 1.24 or newer and a trusted private LAN. Enable authentication for LAN use and never expose the service to the public internet.
+- **iPhone & iPad Clipboard Sync**
+  - Push or pull text between Windows and iOS/iPadOS in one tap using Apple Shortcuts (works great with Action Button, Back Tap, or Siri) with zero cloud relay.
+
+- **PrismFlow Per-Process Proxy** *(Plugin)*
+  - Route specific Windows apps or processes through your local SOCKS5/HTTP proxy (such as Clash) with process-name and path rules, live connection monitoring, and traffic statistics—no global TUN mode required.
+
+- **One-Time Privilege Service (No Repeated UAC Prompts)**
+  - Register the built-in **PrismDockService** once in the installer or Settings (choose **Start with Windows** or **Follow App On-Demand**).
+  - Once registered, elevated features and plugins such as **PrismFlow** and **AirDrop** start cleanly without popping up administrator UAC prompts every time.
+
+- **Upgrade-Safe Settings & Native Desktop Experience**
+  - Preferences, transfer history, and plugin configurations are stored in `%APPDATA%\PrismDock\`, so future upgrades keep all your settings intact (portable mode is also supported via `portable.flag`).
+  - Lightweight native Windows app window, system tray with low-memory mode, optional startup with Windows, and desktop notifications.
+
+---
+
+## Download & Install
+
+Grab the latest build from **[GitHub Releases](https://github.com/XyUFlaW1eSs/PrismDock/releases/latest)**:
+
+| Edition | File | Best For |
+| --- | --- | --- |
+| **Full Setup** *(Recommended)* | `PrismDock-Setup-<version>-full-win-x64.exe` | Graphical installer with pre-bundled **AirDrop** and **PrismFlow** offline plugins; lets you pick install folder, default save directory, auto-save toggle, and optional Privilege Service setup |
+| **Lite Setup** | `PrismDock-Setup-<version>-lite-win-x64.exe` | Lightweight pure-MIT graphical installer for LAN File Transfer & Clipboard Sync (plugins can be installed anytime later in the Plugin Center) |
+| **Full Portable ZIP** | `prismdock-<version>-full.zip` | Extract and run with pre-bundled offline plugins, no installer needed |
+| **Lite Portable ZIP** | `prismdock-<version>.zip` | Minimal extract-and-run ZIP (pure MIT) |
+
+> **Tip — Portable Mode**: By default, PrismDock stores your configuration in `%APPDATA%\PrismDock\` so upgrading never overwrites your settings. If you prefer a self-contained portable folder, create an empty `portable.flag` file next to `prismdock.exe`.
+
+### Requirements
+
+- **OS**: Windows 10 / Windows 11 (64-bit)
+- **Network**: Devices connected to the same private Wi-Fi / LAN
+- **AirDrop Plugin** *(optional)*: A supported Wi-Fi adapter on Windows (managed and automatically restored to its OEM driver by PrismDock)
+
+---
+
+## Quick Start
+
+### 1. Install & Configure
+Run `PrismDock-Setup-<version>-full-win-x64.exe` (or extract a Portable ZIP and launch `prismdock.exe`).  
+During setup you can choose:
+- **Install directory**
+- **Default file save folder** and whether to **Auto-Save** received files or prompt **Save As**
+- Whether to register the **PrismDock Privilege Service** so PrismFlow and AirDrop launch without repeated UAC dialogs
+
+### 2. Share & Receive Files
+- **PC → Phone**: Drag files into **File Sharing** (or right-click files in File Explorer → **Send with PrismDock**), then scan the QR code with your phone camera.
+- **Phone → PC**: Open **Receive** to display your receive QR code, scan it on your phone, and select files to upload. Incoming files automatically land in your configured save folder—or pop up a **Save As** window if Auto-Save is turned off.
+
+### 3. Enable Plugins & iPhone Shortcuts *(Optional)*
+- **AirDrop & PrismFlow**: Open **Plugins** inside PrismDock to initialize pre-bundled plugins (Full edition), download them in one click (supports custom HTTPS mirrors), or import an offline plugin `.zip` (`prismdock-plugin-airdrop-*.zip` / `prismdock-plugin-prismflow-*.zip`).
+- **iPhone Clipboard Sync**: Follow the step-by-step **[iPhone Shortcuts Guide](docs/shortcut/README.md)** to add Push/Pull Clipboard shortcuts to your iPhone or iPad.
+
+---
+
+## Privacy & Local-First Security
+
+- **100% Local**: No cloud accounts, no remote servers, and no telemetry. All transfers stay inside your local network.
+- **Protected Sharing**: Every share and receive session uses a temporary high-entropy link that expires automatically or when deleted; local source paths are never exposed.
+- **Windows-Native Credential Protection**: Optional LAN authentication tokens and pairing secrets are protected with Windows DPAPI, and logs never record clipboard contents, credentials, or share tokens.
+- **Recommended Network**: Use PrismDock on trusted private home or office networks (Windows Firewall set to **Private**).
+
+---
+
+## Documentation & Developers
+
+Looking for technical architecture, HTTP API specs, or build instructions?
+
+- [简体中文说明](docs/README.zh-CN.md)
+- [iPhone Shortcuts Guide](docs/shortcut/README.md)
+- [Changelog](docs/CHANGELOG.md)
+- [Architecture Overview (zh-CN)](docs/ARCHITECTURE.md)
+- [Detailed Design & API Reference (zh-CN)](docs/DESIGN.md)
+
+To build or package from source on Windows (requires Go 1.24+ and Node.js):
 
 ```powershell
-Copy-Item configs/config.example.yaml configs/config.yaml
-go run ./cmd/localbridge -config configs/config.yaml
-```
-
-The default listen address is `0.0.0.0:38899`. Verify health from Windows:
-
-```powershell
-Invoke-RestMethod http://127.0.0.1:38899/api/v1/system/health
-```
-
-On Windows, `credential_protection: auto` uses current-user DPAPI for the credential store and peer registry. Store secrets via stdin without passing them on the command line:
-
-```powershell
-"a-long-random-management-token" | .\dist\localbridge.exe -config .\configs\config.yaml -credential-action set -credential-name management
-"a-local-pairing-code" | .\dist\localbridge.exe -config .\configs\config.yaml -credential-action set -credential-name pairing
-```
-
-Set `bearer_token_ref: management` and `pairing_code_ref: pairing` in `configs/config.yaml` and leave inline fields empty (`status` and `delete` use the same flags).
-
-Create a redacted diagnostic support bundle without starting the service:
-
-```powershell
-.\dist\localbridge.exe -support-bundle .\support.zip -config .\configs\config.yaml
-```
-
-Then replace `WINDOWS_IP` in [`docs/shortcut/README.md`](docs/shortcut/README.md) to set up the Push Clipboard and Pull Clipboard iPhone Shortcuts.
-
-## Development & Release
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\test.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\lint.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\run.ps1
-# Lite MIT release:
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.3.0
-# Lite + AirDrop plugin ZIP + Full offline release + plugins-manifest.json:
-powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.3.0 -AirDropRuntimeSource .\nekodrop.zip
+powershell -ExecutionPolicy Bypass -File .\scripts\release.ps1 -Version v0.5.0
 ```
 
-For local development configuration, use `configs/config.dev.yaml`. Non-Windows builds compile and run the HTTP service with no-op platform adapters so core packages can be tested in CI.
-
-## Repository map
-
-| Path | Responsibility |
-| --- | --- |
-| `cmd/localbridge` | CLI entry point, flags, and signal lifecycle |
-| `internal/app` | Runtime composition and graceful shutdown |
-| `internal/config` | Versioned YAML configuration, migration, and validation |
-| `internal/credentials` | Windows current-user DPAPI credential store |
-| `internal/diagnostics` | Redacted support-bundle ZIP generator |
-| `internal/eventbus` | Non-blocking typed in-process event bus |
-| `internal/module` | Module interface and lifecycle manager |
-| `internal/modules/airdrop` | AirDrop sidecar IPC, Wi-Fi OEM restoration, in-place runtime lifecycle, and Apple ID manager |
-| `internal/modules/clipboard` | Clipboard API, deduplication, and Win32 adapter |
-| `internal/modules/device` | Device identity, explicit pairing, and peer registry |
-| `internal/modules/files` | Share/receive sessions, Range transfer, chunked upload, and QR PNG |
-| `internal/modules/plugins` | Plugin registry, marketplace catalog, HTTPS/SHA-256/ZIP runtime manager, and config store |
-| `internal/modules/settings` | Versioned GUI settings store and transactional listeners |
-| `internal/modules/sync` | Read-only sync job inspection |
-| `internal/native` | Windows startup, Explorer `-share`/`-airdrop-send`, tray, WebView2 host, and notifications |
-| `internal/network` | Deterministic LAN interface discovery and canonical URL builder |
-| `internal/server` | Standard-library HTTP(S) server, auth boundary, and browser security middleware |
-| `internal/syncstore` | Versioned `Envelope` and durable sync job state |
-| `internal/transport` | Certificate-pinned HTTP(S) JSON peer transport |
-| `internal/web` | Embedded Preact/TypeScript/Vite GUI assets (no CDN) |
-| `scripts` | Build, lint, test, dual-track release, and elevated AirDrop lifecycle scripts |
-| `docs` | Architecture, detailed design, changelog, Chinese README, and iPhone Shortcut guides |
-
-## Security boundary
-
-Public `/share/{token}` and `/receive/{token}` capability pages use expiring 256-bit random tokens, while `/api/v1/files/*` and `/api/v1/settings*` management routes are restricted to loopback (when auth is disabled) or authenticated callers. Only deploy on a trusted private LAN with the Windows Firewall restricted to the `Private` profile.
-
-## Documentation
-
-- [简体中文 README](docs/README.zh-CN.md)
-- [Architecture (zh-CN)](docs/ARCHITECTURE.md)
-- [Detailed Design & API (zh-CN)](docs/DESIGN.md)
-- [Changelog (zh-CN)](docs/CHANGELOG.md)
-- [iPhone Shortcuts Setup](docs/shortcut/README.md)
+---
 
 ## License & Third-Party Notices
 
-- **LocalBridge core & Lite release**: Released under the [MIT License](LICENSE).
-- **Optional AirDrop sidecar runtime (`plugins/airdrop/`)**: Included in the **Full** release or installed separately via the Plugin Marketplace (`localbridge-plugin-airdrop-*-win-x64.zip`). The sidecar bundles third-party open-source components licensed under **GPL-2.0**, **GPL-3.0**, **MIT**, and **BSD-3-Clause** (including `nekodrop`, `awdld`, `winawdl`, `ForbiddenItlwm`, and vendor Wi-Fi firmware redistributables). Full attribution and license texts are provided in `THIRD_PARTY_NOTICES.md` and the `licenses/` directory shipped inside the Full release and plugin package.
+- **PrismDock Core & Lite Releases**: Licensed under the [MIT License](LICENSE).
+- **Optional Plugins (Full Releases & Plugin ZIPs)**:
+  - **AirDrop Runtime** (`plugins/airdrop/`): Bundles third-party open-source components licensed under GPL-2.0, GPL-3.0, MIT, and BSD-3-Clause (including `nekodrop`, `awdld`, `winawdl`, `ForbiddenItlwm`, and vendor Wi-Fi firmware redistributables). Full attribution and license texts are included in `THIRD_PARTY_NOTICES.md` and `licenses/` inside the Full release and AirDrop plugin archive.
+  - **PrismFlow** (`plugins/prismflow/`): Uses WinDivert (`LGPL-3.0`) alongside the PrismFlow MIT-licensed sidecar.
