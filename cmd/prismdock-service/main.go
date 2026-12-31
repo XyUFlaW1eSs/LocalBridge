@@ -22,7 +22,7 @@ import (
 func main() {
 	installFlag := flag.Bool("install", false, "install or update Windows privilege service")
 	uninstallFlag := flag.Bool("uninstall", false, "stop and uninstall Windows privilege service")
-	startupMode := flag.String("startup-mode", privservice.StartupModeAuto, "service startup mode: auto or on_demand")
+	startupMode := flag.String("startup-mode", "", "service startup mode: auto or on_demand (defaults to auto on -install, or persisted SCM/config when running)")
 	allowedRoot := flag.String("allowed-root", "", "trusted installation root directory for plugin sidecars")
 	brandFile := flag.String("brand-file", "", "optional path to brand.json override")
 	runForeground := flag.Bool("run", false, "run service IPC loop in foreground (debug)")
@@ -50,25 +50,30 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	if *installFlag {
+		installMode, err := privservice.NormalizeStartupMode(*startupMode)
+		if err != nil {
+			logger.Error("invalid startup mode", "error", err)
+			os.Exit(1)
+		}
 		roots := []string{exeDir}
 		if r := strings.TrimSpace(*allowedRoot); r != "" {
 			roots = append(roots, r)
 		}
-		err := privservice.InstallOrUpdateService(privservice.InstallOptions{
+		err = privservice.InstallOrUpdateService(privservice.InstallOptions{
 			ServiceName:        b.ServiceName,
 			ServiceDisplayName: b.ServiceDisplayName,
 			DataDirName:        b.DataDirName,
 			PipeName:           b.ServicePipeName,
 			ExecutablePath:     exePath,
 			BrandFilePath:      strings.TrimSpace(*brandFile),
-			StartupMode:        *startupMode,
+			StartupMode:        installMode,
 			AllowedRoots:       roots,
 		})
 		if err != nil {
 			logger.Error("install privilege service failed", "error", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Installed and started %s (mode=%s)\n", b.ServiceName, *startupMode)
+		fmt.Printf("Installed and started %s (mode=%s)\n", b.ServiceName, installMode)
 		return
 	}
 
@@ -90,7 +95,7 @@ func main() {
 		ServiceName:  b.ServiceName,
 		DataDirName:  b.DataDirName,
 		PipePath:     b.PipePath(),
-		StartupMode:  *startupMode,
+		StartupMode:  strings.TrimSpace(*startupMode),
 		AllowedRoots: roots,
 		Logger:       logger,
 	})

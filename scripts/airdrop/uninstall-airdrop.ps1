@@ -10,14 +10,21 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
-# Reset PSModulePath when Windows PowerShell 5.1 is launched from PowerShell 7 so
-# Microsoft.PowerShell.Security loads cleanly and Cert:\LocalMachine is accessible.
+# Reset PSModulePath when Windows PowerShell 5.1 is launched from PowerShell 7 or LocalSystem
+# so Microsoft.PowerShell.Security loads cleanly and Cert:\LocalMachine is accessible.
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    $env:PSModulePath = @(
-        (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'),
-        (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'),
-        (Join-Path $PSHOME 'Modules')
-    ) -join ';'
+    $modulePaths = @()
+    $myDocs = [Environment]::GetFolderPath('MyDocuments')
+    if (-not [string]::IsNullOrWhiteSpace($myDocs)) {
+        $modulePaths += (Join-Path $myDocs 'WindowsPowerShell\Modules')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $modulePaths += (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PSHOME)) {
+        $modulePaths += (Join-Path $PSHOME 'Modules')
+    }
+    $env:PSModulePath = $modulePaths -join ';'
 }
 
 $ServiceName = 'NekoDropService'
@@ -110,6 +117,13 @@ function Get-ExecutableFromServicePath([string]$RawPath) {
     }
 }
 
+function Test-IsManagedAirDropDir([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $Dir $ManagedMarkerName) -PathType Leaf) { return $true }
+    $slashed = $Dir.Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+    return $slashed.EndsWith('/plugins/airdrop')
+}
+
 function Test-UninstallServiceOwnership {
     param(
         [string]$ServiceBinaryPath,
@@ -132,6 +146,10 @@ function Test-UninstallServiceOwnership {
     }
     if (-not (& $FileExists $currentExe)) {
         return [pscustomobject]@{ Allowed = $true; External = $false; ExistingExe = $currentExe; Reason = 'Registered NekoDropService binary no longer exists.' }
+    }
+    $existingDir = Split-Path -Parent $currentExe
+    if (Test-IsManagedAirDropDir $existingDir) {
+        return [pscustomobject]@{ Allowed = $true; External = $false; ExistingExe = $currentExe; Reason = 'Registered NekoDropService belongs to another LocalBridge/PrismDock managed directory.' }
     }
     if ($ForceUninstall) {
         return [pscustomobject]@{ Allowed = $true; External = $true; ExistingExe = $currentExe; Reason = 'Force flag specified; proceeding with external NekoDropService removal.' }
@@ -310,6 +328,11 @@ if ($SelfTest) {
         }
         if (-not (Test-UninstallServiceOwnership -ServiceBinaryPath "`"$extExe`"" -TargetDirPath $runtimeDir -ForceUninstall -FileExists $fakeExists).Allowed) {
             $fail += 'external service should be allowed with -Force'
+        }
+        $oldManagedExe = Join-Path $tempBase 'old-install\plugins\airdrop\NekoDropService.exe'
+        $fakeExistsManaged = { param($p) [string]::Equals($p, $oldManagedExe, [StringComparison]::OrdinalIgnoreCase) }
+        if (-not (Test-UninstallServiceOwnership -ServiceBinaryPath "`"$oldManagedExe`"" -TargetDirPath $runtimeDir -FileExists $fakeExistsManaged).Allowed) {
+            $fail += 'managed plugins/airdrop service should allow uninstall without -Force'
         }
 
         # 4. Safe deletion of valid temp runtime tree.

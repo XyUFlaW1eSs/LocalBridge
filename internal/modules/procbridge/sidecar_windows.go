@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -14,9 +15,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const (
+	seeMaskNoCloseProcess   = 0x00000040
+	seeMaskNoZoneChecks     = 0x00800000
+	coinitApartmentThreaded = 0x2
+	coinitDisableOLE1DDE    = 0x4
+)
+
 var (
 	shell32DLL          = windows.NewLazySystemDLL("shell32.dll")
 	procShellExecuteExW = shell32DLL.NewProc("ShellExecuteExW")
+	ole32DLL            = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitializeEx  = ole32DLL.NewProc("CoInitializeEx")
+	procCoUninitialize  = ole32DLL.NewProc("CoUninitialize")
 )
 
 type shellExecuteInfoW struct {
@@ -95,6 +106,12 @@ func buildSidecarArgs(apiPort int, dataDirName string, autoStartEngine bool) []s
 func launchSidecarBinary(binPath string, apiPort int, dataDirName string, elevate bool) error {
 	args := buildSidecarArgs(apiPort, dataDirName, elevate)
 	if elevate {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded|coinitDisableOLE1DDE)
+		if int32(hr) == 0 || int32(hr) == 1 {
+			defer procCoUninitialize.Call()
+		}
 		verb, _ := syscall.UTF16PtrFromString("runas")
 		file, _ := syscall.UTF16PtrFromString(binPath)
 		dir, _ := syscall.UTF16PtrFromString(filepath.Dir(binPath))
@@ -105,7 +122,7 @@ func launchSidecarBinary(binPath string, apiPort int, dataDirName string, elevat
 		params, _ := syscall.UTF16PtrFromString(strings.Join(escaped, " "))
 		sei := shellExecuteInfoW{
 			cbSize:       uint32(unsafe.Sizeof(shellExecuteInfoW{})),
-			fMask:        0x00000040, // SEE_MASK_NOCLOSEPROCESS
+			fMask:        seeMaskNoCloseProcess | seeMaskNoZoneChecks,
 			lpVerb:       verb,
 			lpFile:       file,
 			lpParameters: params,

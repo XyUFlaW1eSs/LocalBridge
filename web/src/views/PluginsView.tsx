@@ -156,7 +156,7 @@ export function mergeMarketplaceEntries(
       description: plugin.description || remote?.description || '',
       version: plugin.version || remote?.latest_version || remote?.version || '1.0.0',
       category: plugin.category || remote?.category || 'utility',
-      author: plugin.author || remote?.author || 'LocalBridge',
+      author: plugin.author || remote?.author || 'PrismDock',
       tags: pluginTags.length > 0 ? pluginTags : remoteTags,
       license: plugin.license || remote?.license || '',
       runtimeKind: plugin.runtime_kind || remote?.runtime_kind || 'builtin',
@@ -176,7 +176,7 @@ export function mergeMarketplaceEntries(
       description: item.description || '',
       version: item.latest_version || item.version || '0.1.0',
       category: item.category || 'utility',
-      author: item.author || item.upstream_source || 'LocalBridge',
+      author: item.author || item.upstream_source || 'PrismDock',
       tags: Array.isArray(item.tags) ? item.tags : [],
       license: item.license || '',
       runtimeKind: item.runtime_kind || 'builtin',
@@ -782,7 +782,7 @@ export default function PluginsView({
                 class="glass-input plugins-market-textarea"
                 rows={2}
                 value={customSourcesText}
-                placeholder="https://example.com/localbridge-plugins.json"
+                placeholder="https://example.com/prismdock-plugins.json"
                 onInput={(e) => setCustomSourcesText((e.target as HTMLTextAreaElement).value)}
               />
               <span class="setting-desc">{t(locale, 'pluginsMarketCustomSourcesHint')}</span>

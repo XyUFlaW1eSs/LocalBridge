@@ -424,7 +424,7 @@ func evaluateRuntimeState(in runtimeEvalInput) RuntimeStatus {
 		status.CanProvision = false
 		status.CanRepair = false
 		status.CanSwitchToBundled = false
-		status.Notice = fmt.Sprintf("当前运行时要求 LocalBridge >= %s，请先升级 LocalBridge 主程序。", localPaths.MinAppVersion)
+		status.Notice = fmt.Sprintf("当前运行时要求 PrismDock >= %s，请先升级 PrismDock 主程序。", localPaths.MinAppVersion)
 	case in.Conflict:
 		status.State = "conflict"
 		status.ConflictDetected = true
@@ -451,9 +451,9 @@ func evaluateRuntimeState(in runtimeEvalInput) RuntimeStatus {
 			status.Notice = "NekoDropService 已安装但当前未运行；标准用户权限无法直接启动系统服务，请点击「启动服务（UAC）」启动。"
 		case status.Source == "external_nekodrop":
 			if status.CanSwitchToBundled {
-				status.Notice = "当前正在复用系统已安装的独立版 NekoDropService 服务（非 LocalBridge 托管）；也可切换为 LocalBridge 内置运行时。"
+				status.Notice = "当前正在复用系统已安装的独立版 NekoDropService 服务（非 PrismDock 托管）；也可切换为 PrismDock 内置运行时。"
 			} else {
-				status.Notice = "当前正在复用系统已安装的独立版 NekoDropService 服务（非 LocalBridge 托管）。"
+				status.Notice = "当前正在复用系统已安装的独立版 NekoDropService 服务（非 PrismDock 托管）。"
 			}
 		}
 	case localPaths.ServiceExe != "" || pendingUpgrade:
@@ -658,7 +658,7 @@ func (rm *RuntimeManager) runDownloadJob(manifestURL, mirrorBase, downloadURL, e
 			return
 		}
 		if !isAppVersionCompatible(rm.AppVersion, entry.MinAppVersion) {
-			rm.endOp("", fmt.Errorf("当前运行时要求 LocalBridge >= %s，请先升级主程序", entry.MinAppVersion))
+			rm.endOp("", fmt.Errorf("当前运行时要求 PrismDock >= %s，请先升级主程序", entry.MinAppVersion))
 			return
 		}
 		resolvedURL = strings.TrimSpace(entry.DownloadURL)
@@ -848,7 +848,7 @@ func (rm *RuntimeManager) installFromZip(ctx context.Context, zipPath, targetDir
 		return errors.New("运行时安装包缺少核心文件 NekoDropService.exe")
 	}
 	if !isAppVersionCompatible(rm.AppVersion, rp.MinAppVersion) {
-		return fmt.Errorf("运行时要求 LocalBridge >= %s，请先升级主程序", rp.MinAppVersion)
+		return fmt.Errorf("运行时要求 PrismDock >= %s，请先升级主程序", rp.MinAppVersion)
 	}
 
 	markerPath := filepath.Join(extractedRoot, ".localbridge-downloaded")

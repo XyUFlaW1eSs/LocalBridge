@@ -99,8 +99,8 @@
 | --- | --- | --- |
 | `GET /api/v1/system/health` | 返回服务状态、品牌名、UTC 时间与 `request_id` | 免认证（便于本地探活） |
 | `GET /api/v1/system/brand` | 返回当前生效的解耦品牌元数据（`brand.json` / `ldflags`） | 免认证只读 |
-| `GET /api/v1/system/service` | 查询统一 Windows 权限服务（`PrismDockService`）安装/运行态、启动策略（`auto`/`on_demand`）与托管插件列表 | 仅本机回环或已认证 |
-| `POST /api/v1/system/service/{install\|uninstall\|start\|stop}`、`PUT .../mode` | 注册/卸载/启停统一权限服务或切换启动策略（安装一次后日常免 UAC） | 仅本机回环或已认证 |
+| `GET /api/v1/system/service` | 查询统一 Windows 权限服务（`PrismDockService`）安装/运行态、以 Windows SCM 为准的启动策略（`auto`/`on_demand`）与托管插件列表 | 仅本机回环或已认证 |
+| `POST /api/v1/system/service/{install\|uninstall\|start\|stop}`、`PUT .../mode` | 注册/卸载/启停统一权限服务或切换启动策略（安装一次后所有受信任插件提权与维护脚本优先经由服务免 UAC 执行，未启用时自动回退至加固 UAC 提权） | 仅本机回环或已认证 |
 | `GET /api/v1/system/capabilities` | 返回服务版本、传输 `scheme`、叶证书指纹及能力列表 | 启用认证时需 Bearer/Peer Token |
 | `GET /api/v1/system/config` | 返回脱敏后的生效配置 JSON 与来源信息 | 仅本机回环或管理 Token（拒绝 Peer Token） |
 | `GET /api/v1/settings` | 读取当前设置、未保存标记及局域网地址候选（`SettingsView`） | 同上（文件/设置管理边界） |

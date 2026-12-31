@@ -46,6 +46,10 @@ func (c *Client) ControlService(context.Context, string, string) error {
 	return errors.New("privilege service is only supported on windows")
 }
 
+func (c *Client) RunScript(context.Context, string, string, []string) error {
+	return errors.New("privilege service is only supported on windows")
+}
+
 func (c *Client) SetStartupMode(context.Context, string) error {
 	return errors.New("privilege service is only supported on windows")
 }

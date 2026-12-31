@@ -43,6 +43,9 @@ func (f *fakeController) StartPlugin(context.Context, string, string, []string, 
 }
 func (f *fakeController) StopPlugin(context.Context, string) error             { return nil }
 func (f *fakeController) ControlService(context.Context, string, string) error { return nil }
+func (f *fakeController) RunScript(context.Context, string, string, []string) error {
+	return nil
+}
 func (f *fakeController) SetStartupMode(_ context.Context, mode string) error {
 	f.startupMode = mode
 	f.modeChanges++

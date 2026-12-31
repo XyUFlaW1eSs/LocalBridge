@@ -92,6 +92,27 @@ func newAirDropRuntimeAdapter(cfg airdropRuntimeAdapterConfig) *airdropRuntimeAd
 			return err
 		}
 	}
+	if rm.RunElevatedFn == nil && cfg.PrivController != nil {
+		priv := cfg.PrivController
+		rm.RunElevatedFn = func(ctx context.Context, scriptPath string, args []string, errorFile string) error {
+			if priv.IsInstalled() {
+				if ensureErr := priv.EnsureRunning(ctx); ensureErr == nil {
+					err := priv.RunScript(ctx, "airdrop", scriptPath, args)
+					if err == nil {
+						return nil
+					}
+					errMsg := err.Error()
+					// Fall back to hardened UAC only if the script was never executed
+					// (e.g. older service binary or service allowed_roots mismatch).
+					if !strings.Contains(errMsg, "unknown action") &&
+						!strings.Contains(errMsg, "outside trusted plugin roots") {
+						return err
+					}
+				}
+			}
+			return airdropModule.RunElevatedPowerShellScript(ctx, scriptPath, args, errorFile)
+		}
+	}
 	return &airdropRuntimeAdapter{
 		rm:      rm,
 		plugins: cfg.Plugins,
@@ -256,7 +277,7 @@ func mapAirDropRuntimeError(err error) error {
 		return fmt.Errorf("%w: %s", pluginsModule.ErrInvalidSHA256, msg)
 	case strings.Contains(msg, "缺少核心文件"):
 		return fmt.Errorf("%w: %s", pluginsModule.ErrInvalidZip, msg)
-	case strings.Contains(msg, "要求 LocalBridge >="):
+	case strings.Contains(msg, "要求 PrismDock >=") || strings.Contains(msg, "要求 LocalBridge >="):
 		return fmt.Errorf("%w: %s", pluginsModule.ErrRuntimeIncompatible, msg)
 	case strings.Contains(msg, "未找到可初始化的") || strings.Contains(msg, "未找到可修复的") || strings.Contains(msg, "未检测到已注册的"):
 		return fmt.Errorf("%w: %s", pluginsModule.ErrRuntimeNotInstalled, msg)

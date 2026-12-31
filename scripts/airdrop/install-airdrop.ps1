@@ -12,14 +12,21 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Reset PSModulePath when Windows PowerShell 5.1 is launched from PowerShell 7 so
-# Microsoft.PowerShell.Security loads cleanly and the Cert: provider works.
+# Reset PSModulePath when Windows PowerShell 5.1 is launched from PowerShell 7 or LocalSystem
+# so Microsoft.PowerShell.Security loads cleanly and the Cert: provider works.
 if ($PSVersionTable.PSEdition -eq 'Desktop') {
-    $env:PSModulePath = @(
-        (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'),
-        (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'),
-        (Join-Path $PSHOME 'Modules')
-    ) -join ';'
+    $modulePaths = @()
+    $myDocs = [Environment]::GetFolderPath('MyDocuments')
+    if (-not [string]::IsNullOrWhiteSpace($myDocs)) {
+        $modulePaths += (Join-Path $myDocs 'WindowsPowerShell\Modules')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:ProgramFiles)) {
+        $modulePaths += (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PSHOME)) {
+        $modulePaths += (Join-Path $PSHOME 'Modules')
+    }
+    $env:PSModulePath = $modulePaths -join ';'
 }
 
 $ServiceName = 'NekoDropService'
@@ -130,6 +137,13 @@ function Get-ExecutableFromServicePath([string]$RawPath) {
     }
 }
 
+function Test-IsManagedAirDropDir([string]$Dir) {
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $Dir $ManagedMarkerName) -PathType Leaf) { return $true }
+    $slashed = $Dir.Replace('\', '/').TrimEnd('/').ToLowerInvariant()
+    return $slashed.EndsWith('/plugins/airdrop')
+}
+
 function Test-ServiceOwnership {
     param(
         [string]$ServiceBinaryPath,
@@ -152,6 +166,10 @@ function Test-ServiceOwnership {
     }
     if (-not (& $FileExists $currentExe)) {
         return [pscustomobject]@{ Allowed = $true; Conflict = $false; ExistingExe = $currentExe; Reason = 'Existing NekoDropService binary is missing (stale registration); safe to update.' }
+    }
+    $existingDir = Split-Path -Parent $currentExe
+    if (Test-IsManagedAirDropDir $existingDir) {
+        return [pscustomobject]@{ Allowed = $true; Conflict = $true; ExistingExe = $currentExe; Reason = 'Existing NekoDropService belongs to another LocalBridge/PrismDock managed directory; migrating to TargetDir.' }
     }
     if ($Takeover) {
         return [pscustomobject]@{ Allowed = $true; Conflict = $true; ExistingExe = $currentExe; Reason = 'ForceTakeover requested; taking over external NekoDropService.' }
@@ -648,6 +666,11 @@ if ($SelfTest) {
         $ownTakeover = Test-ServiceOwnership -ServiceBinaryPath "`"$extExe`"" -TargetDirPath $normalDir -Takeover -FileExists $fakeExists
         if (-not $ownTakeover.Allowed -or -not $ownTakeover.Conflict) { $fail += 'external existing NekoDropService should be allowed with -ForceTakeover' }
 
+        $oldManagedExe = Join-Path $tempBase 'old-install\plugins\airdrop\NekoDropService.exe'
+        $fakeExistsManaged = { param($p) [string]::Equals($p, $oldManagedExe, [StringComparison]::OrdinalIgnoreCase) }
+        $ownManagedMigrate = Test-ServiceOwnership -ServiceBinaryPath "`"$oldManagedExe`"" -TargetDirPath $normalDir -FileExists $fakeExistsManaged
+        if (-not $ownManagedMigrate.Allowed -or -not $ownManagedMigrate.Conflict) { $fail += 'managed plugins/airdrop NekoDropService should allow migration without -ForceTakeover' }
+
         # 3. Supported Wi-Fi card table & refusal checks.
         if ($SupportedCardPattern -ne '^(?:PCI\\(?:VEN_8086&DEV_(43F0|A0F0|02F0|06F0|34F0|3DF0|4DF0|2723|2725|7A70|7AF0|51F0|51F1|54F0|7F70|7740|A840|7E40|E440)|VEN_8086&DEV_272B|VEN_10EC&DEV_(C852|B852|B85B|8922)|VEN_14C3&DEV_(7902|7961|0608|7922|0616|7925|0717|7927|6639|0738))|USB\\VID_2357&PID_0150)(?=&|\\|$)') {
             $fail += "supported-card pattern drifted: $SupportedCardPattern"
@@ -738,7 +761,7 @@ New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 if (Test-IsReparsePoint $LogDir) {
     throw "Refusing reparse point log directory: $LogDir"
 }
-Set-DirectoryHardenedAcl -Path $LogDir -AdminsAndSystemOnly
+Set-DirectoryHardenedAcl -Path $LogDir
 
 $LogPath = Join-Path $LogDir 'airdrop-install.log'
 $ErrorLogPath = Join-Path $LogDir 'airdrop-install-error.txt'
@@ -870,8 +893,9 @@ Invoke-Step 'Sign register-proxy driver with local self-signed certificate and t
     foreach ($store in $TrustStores) {
         Get-ChildItem "Cert:\LocalMachine\$store" | Where-Object { $_.Subject -eq $CertSubject } | Remove-Item -ErrorAction SilentlyContinue
     }
+    $certStore = 'Cert:\LocalMachine\My'
     $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $CertSubject `
-        -CertStoreLocation 'Cert:\CurrentUser\My' -KeyExportPolicy NonExportable `
+        -CertStoreLocation $certStore -KeyExportPolicy NonExportable `
         -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(10)
     try {
         $publicCer = Join-Path $driverDir 'localbridge-airdrop-signing.cer'
@@ -908,7 +932,7 @@ Invoke-Step 'Sign register-proxy driver with local self-signed certificate and t
             if (-not $signtool) { throw "$file could not be signed: $primaryErr" }
 
             Write-Host "    Set-AuthenticodeSignature failed on $file ($primaryErr); retrying with signtool.exe"
-            $st = Invoke-SignTool $signtool @('sign', '/fd', 'SHA256', '/s', 'My', '/sha1', $cert.Thumbprint, $full)
+            $st = Invoke-SignTool $signtool @('sign', '/fd', 'SHA256', '/sm', '/s', 'My', '/sha1', $cert.Thumbprint, $full)
             $v = Get-AuthenticodeSignature -FilePath $full
             $stVerified = $false
             if ($st.Exit -eq 0 -and $v.SignerCertificate.Thumbprint -eq $cert.Thumbprint) {
@@ -923,7 +947,7 @@ Invoke-Step 'Sign register-proxy driver with local self-signed certificate and t
             }
         }
     } finally {
-        Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
+        Remove-Item "$certStore\$($cert.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
     }
 }
 

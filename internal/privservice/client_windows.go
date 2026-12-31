@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -19,9 +21,60 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// pipeHandleRW reads and writes directly on a Win32 named pipe handle without
+// wrapping it in os.NewFile (which attaches a GC finalizer that can close a
+// recycled handle number during long-running IPC calls).
+type pipeHandleRW struct {
+	h windows.Handle
+}
+
+func (p pipeHandleRW) Read(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, nil
+	}
+	var n uint32
+	err := windows.ReadFile(p.h, b, &n, nil)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_HANDLE_EOF) {
+			return int(n), io.EOF
+		}
+		return int(n), err
+	}
+	if n == 0 {
+		return 0, io.EOF
+	}
+	return int(n), nil
+}
+
+func (p pipeHandleRW) Write(b []byte) (int, error) {
+	total := 0
+	for total < len(b) {
+		var n uint32
+		err := windows.WriteFile(p.h, b[total:], &n, nil)
+		total += int(n)
+		if err != nil {
+			return total, err
+		}
+		if n == 0 {
+			return total, io.ErrShortWrite
+		}
+	}
+	return total, nil
+}
+
+const (
+	seeMaskNoCloseProcess = 0x00000040
+	seeMaskNoZoneChecks   = 0x00800000
+	coinitApartmentThread = 0x2
+	coinitDisableOLE1DDE  = 0x4
+)
+
 var (
 	modShell32          = windows.NewLazySystemDLL("shell32.dll")
 	procShellExecuteExW = modShell32.NewProc("ShellExecuteExW")
+	modOle32            = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitializeEx  = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize  = modOle32.NewProc("CoUninitialize")
 )
 
 type shellExecuteInfoW struct {
@@ -102,7 +155,7 @@ func (c *Client) Status(ctx context.Context) ServiceStatus {
 			st.Version = resp.Version
 			st.PID = resp.PID
 			st.UptimeSeconds = resp.UptimeSeconds
-			if resp.StartupMode != "" {
+			if mode == "" && resp.StartupMode != "" {
 				st.StartupMode = resp.StartupMode
 			}
 			if resp.ManagedPlugins != nil {
@@ -196,6 +249,26 @@ func (c *Client) ControlService(ctx context.Context, targetService, action strin
 		Action:        ActionServiceControl,
 		TargetService: targetService,
 		ServiceAction: action,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return errors.New(resp.Error)
+	}
+	return nil
+}
+
+// RunScript executes an allowlisted plugin PowerShell script via PrismDockService (LocalSystem).
+func (c *Client) RunScript(ctx context.Context, pluginID, scriptPath string, args []string) error {
+	if err := c.EnsureRunning(ctx); err != nil {
+		return err
+	}
+	resp, err := c.send(ctx, Request{
+		Action:     ActionRunScript,
+		PluginID:   pluginID,
+		ScriptPath: scriptPath,
+		Args:       args,
 	})
 	if err != nil {
 		return err
@@ -314,16 +387,16 @@ func (c *Client) send(ctx context.Context, req Request) (Response, error) {
 	}
 	defer windows.CloseHandle(handle)
 
-	f := os.NewFile(uintptr(handle), "pipe-client")
+	rw := pipeHandleRW{h: handle}
 	raw, err := json.Marshal(req)
 	if err != nil {
 		return Response{}, err
 	}
 	raw = append(raw, '\n')
-	if _, err := f.Write(raw); err != nil {
+	if _, err := rw.Write(raw); err != nil {
 		return Response{}, fmt.Errorf("write privilege pipe: %w", err)
 	}
-	line, err := bufio.NewReader(f).ReadBytes('\n')
+	line, err := bufio.NewReader(rw).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return Response{}, fmt.Errorf("read privilege pipe: %w", err)
 	}
@@ -335,6 +408,13 @@ func (c *Client) send(ctx context.Context, req Request) (Response, error) {
 }
 
 func runElevatedAndWait(binPath string, args []string, timeout time.Duration) error {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThread|coinitDisableOLE1DDE)
+	if int32(hr) == 0 || int32(hr) == 1 {
+		defer procCoUninitialize.Call()
+	}
+
 	verb, _ := syscall.UTF16PtrFromString("runas")
 	file, _ := syscall.UTF16PtrFromString(binPath)
 	dir, _ := syscall.UTF16PtrFromString(filepath.Dir(binPath))
@@ -345,7 +425,7 @@ func runElevatedAndWait(binPath string, args []string, timeout time.Duration) er
 	params, _ := syscall.UTF16PtrFromString(strings.Join(escaped, " "))
 	sei := shellExecuteInfoW{
 		cbSize:       uint32(unsafe.Sizeof(shellExecuteInfoW{})),
-		fMask:        0x00000040, // SEE_MASK_NOCLOSEPROCESS
+		fMask:        seeMaskNoCloseProcess | seeMaskNoZoneChecks,
 		lpVerb:       verb,
 		lpFile:       file,
 		lpParameters: params,

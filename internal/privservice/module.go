@@ -21,6 +21,7 @@ type Controller interface {
 	StartPlugin(ctx context.Context, pluginID, exePath string, args []string, workDir string) (ManagedPlugin, error)
 	StopPlugin(ctx context.Context, pluginID string) error
 	ControlService(ctx context.Context, targetService, action string) error
+	RunScript(ctx context.Context, pluginID, scriptPath string, args []string) error
 	SetStartupMode(ctx context.Context, mode string) error
 	StartService(ctx context.Context) error
 	StopService(ctx context.Context) error
