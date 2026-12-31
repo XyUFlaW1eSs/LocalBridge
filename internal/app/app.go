@@ -238,14 +238,16 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		if strings.EqualFold(filepath.Base(settingsDir), "data") {
 			profileRoot = filepath.Dir(settingsDir)
 		}
-		unifiedProcBridgeDataDir = filepath.Join(profileRoot, "plugins", "procbridge")
+		unifiedProcBridgeDataDir = filepath.Join(profileRoot, "plugins", "prismflow")
 		if userCfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(userCfgDir) != "" {
-			paths.MigratePluginFiles(
-				filepath.Join(userCfgDir, "ProcBridge"),
-				unifiedProcBridgeDataDir,
-				"config.json",
-				[]string{"config.json", "api.token"},
-			)
+			for _, legacyName := range []string{"PrismFlow", "ProcBridge"} {
+				paths.MigratePluginFiles(
+					filepath.Join(userCfgDir, legacyName),
+					unifiedProcBridgeDataDir,
+					"config.json",
+					[]string{"config.json", "api.token"},
+				)
+			}
 		}
 	}
 	procbridgeMod := procbridgeModule.New(procbridgeModule.Options{
@@ -307,7 +309,7 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		pbSpec := pluginsModule.RuntimePackageSpec{
 			ID:                    "procbridge",
 			RuntimeKind:           pluginsModule.RuntimeKindSidecarBinary,
-			TargetSubdir:          "plugins/procbridge",
+			TargetSubdir:          "plugins/prismflow",
 			DefaultManifestURL:    pluginsModule.DefaultPluginsManifestURL,
 			DefaultReleasePageURL: pluginsModule.DefaultPluginsReleasePageURL,
 			UpstreamRepoURL:       "https://github.com/basil00/WinDivert/releases",
@@ -319,8 +321,8 @@ func NewWithOptions(cfg config.Config, options Options) (*App, error) {
 		}
 		if gm, err := pluginsModule.NewGenericSidecarRuntimeManager(pluginsModule.GenericSidecarConfig{
 			Spec:             pbSpec,
-			InstallDir:       filepath.Join(installBase, "plugins", "procbridge"),
-			EntryBinary:      "procbridge.exe",
+			InstallDir:       filepath.Join(installBase, "plugins", "prismflow"),
+			EntryBinary:      "prismflow.exe",
 			AppVersion:       version.Value,
 			MarketSettingsFn: pluginsMod.Store().GetMarketSettings,
 			Logger:           log.With("module", "procbridge.runtime"),

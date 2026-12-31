@@ -348,7 +348,7 @@ func ResolveDataDir(explicitDir, exeDir, dataDirName string) string {
 	}
 	name := strings.TrimSpace(dataDirName)
 	if name == "" {
-		name = "ProcBridge"
+		name = "PrismFlow"
 	}
 	if cfgDir, err := os.UserConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
 		return filepath.Join(cfgDir, name)

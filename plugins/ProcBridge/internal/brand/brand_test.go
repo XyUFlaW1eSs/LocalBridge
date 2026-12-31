@@ -8,13 +8,13 @@ import (
 
 func TestBrandDefaultAndExternalOverride(t *testing.T) {
 	def := Default()
-	if def.ID != "procbridge" {
-		t.Fatalf("expected default id procbridge, got %q", def.ID)
+	if def.ID != "prismflow" {
+		t.Fatalf("expected default id prismflow, got %q", def.ID)
 	}
 	if def.AppName != "PrismFlow" {
 		t.Fatalf("expected default app_name PrismFlow, got %q", def.AppName)
 	}
-	if def.AutostartKey != "ProcBridge" || def.DataDirName != "ProcBridge" {
+	if def.AutostartKey != "PrismFlow" || def.DataDirName != "PrismFlow" {
 		t.Fatalf("unexpected default keys: %+v", def)
 	}
 
@@ -36,7 +36,7 @@ func TestBrandDefaultAndExternalOverride(t *testing.T) {
 		t.Fatalf("expected overridden display_name_zh, got %q", loaded.DisplayNameZH)
 	}
 	// Untouched fields must be preserved from default
-	if loaded.ID != "procbridge" {
+	if loaded.ID != "prismflow" {
 		t.Fatalf("expected default ID preserved, got %q", loaded.ID)
 	}
 	if loaded.DisplayNameEN != def.DisplayNameEN {

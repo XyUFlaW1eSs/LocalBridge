@@ -38,20 +38,29 @@ type shellExecuteInfoW struct {
 }
 
 func resolveSidecarBinary(runtimeDir, hostExecutable string) string {
-	candidates := make([]string, 0, 5)
+	candidates := make([]string, 0, 12)
 	if d := strings.TrimSpace(runtimeDir); d != "" {
-		candidates = append(candidates, filepath.Join(d, "procbridge.exe"))
+		candidates = append(candidates,
+			filepath.Join(d, "prismflow.exe"),
+			filepath.Join(d, "procbridge.exe"),
+		)
 	}
 	if exe := strings.TrimSpace(hostExecutable); exe != "" {
 		exeDir := filepath.Dir(exe)
 		candidates = append(candidates,
+			filepath.Join(exeDir, "plugins", "prismflow", "prismflow.exe"),
+			filepath.Join(exeDir, "plugins", "procbridge", "prismflow.exe"),
 			filepath.Join(exeDir, "plugins", "procbridge", "procbridge.exe"),
+			filepath.Join(exeDir, "..", "plugins", "ProcBridge", "dist", "PrismFlow", "prismflow.exe"),
 			filepath.Join(exeDir, "..", "plugins", "ProcBridge", "dist", "ProcBridge", "procbridge.exe"),
 		)
 	}
 	if wd, err := os.Getwd(); err == nil {
 		candidates = append(candidates,
+			filepath.Join(wd, "plugins", "prismflow", "prismflow.exe"),
+			filepath.Join(wd, "plugins", "procbridge", "prismflow.exe"),
 			filepath.Join(wd, "plugins", "procbridge", "procbridge.exe"),
+			filepath.Join(wd, "plugins", "ProcBridge", "dist", "PrismFlow", "prismflow.exe"),
 			filepath.Join(wd, "plugins", "ProcBridge", "dist", "ProcBridge", "procbridge.exe"),
 		)
 	}

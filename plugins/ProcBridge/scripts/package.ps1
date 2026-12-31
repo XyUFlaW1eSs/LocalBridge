@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "v0.1.0",
+    [string]$Version = "v0.5.0",
     [switch]$CopyToRootDist,
     [switch]$SkipTests
 )
@@ -11,8 +11,27 @@ $scriptRoot = Split-Path -Parent $PSCommandPath
 $projRoot = [System.IO.Path]::GetFullPath((Join-Path $scriptRoot ".."))
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $projRoot "..\.."))
 $distDir = Join-Path $projRoot "dist"
-$stageDir = Join-Path $distDir "ProcBridge"
-$tempStage = Join-Path $distDir "ProcBridge.stage"
+
+# Load host brand ID (from root brand.json) and plugin brand ID/Name (from plugin brand.json)
+$hostBrandId = "prismdock"
+$hostBrandFile = Join-Path $repoRoot "brand.json"
+if (Test-Path -LiteralPath $hostBrandFile -PathType Leaf) {
+    $hb = Get-Content -LiteralPath $hostBrandFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($hb.id) { $hostBrandId = "$($hb.id)".Trim().ToLowerInvariant() }
+}
+
+$pluginBrandId = "prismflow"
+$pluginAppName = "PrismFlow"
+$pluginBrandFile = Join-Path $projRoot "brand.json"
+if (Test-Path -LiteralPath $pluginBrandFile -PathType Leaf) {
+    $pb = Get-Content -LiteralPath $pluginBrandFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($pb.id) { $pluginBrandId = "$($pb.id)".Trim().ToLowerInvariant() }
+    if ($pb.app_name) { $pluginAppName = "$($pb.app_name)".Trim() }
+}
+
+$exeName = "$pluginBrandId.exe"
+$stageDir = Join-Path $distDir $pluginAppName
+$tempStage = Join-Path $distDir "$pluginAppName.stage"
 
 if (Test-Path -LiteralPath $tempStage) {
     Remove-Item -LiteralPath $tempStage -Recurse -Force
@@ -21,7 +40,7 @@ New-Item -ItemType Directory -Path $tempStage -Force | Out-Null
 
 $cleanVer = $Version.TrimStart('v')
 $buildArgs = @{
-    Output      = (Join-Path $tempStage "procbridge.exe")
+    Output      = (Join-Path $tempStage $exeName)
     Version     = $cleanVer
     HideConsole = $true
 }
@@ -53,14 +72,14 @@ if (Test-Path -LiteralPath $docsSrc -PathType Container) {
 }
 
 # Smoke self-test on built executable
-$selfTestOut = & (Join-Path $tempStage "procbridge.exe") -self-test
+$selfTestOut = & (Join-Path $tempStage $exeName) -self-test
 if ($LASTEXITCODE -ne 0) {
-    throw "procbridge.exe -self-test failed with exit code $LASTEXITCODE"
+    throw "$exeName -self-test failed with exit code $LASTEXITCODE"
 }
 Write-Host "Self-test output verified."
 
-# Create LocalBridge plugin runtime ZIP + SHA-256
-$pluginZipName = "localbridge-plugin-procbridge-$Version-win-x64.zip"
+# Create unified host-branded plugin runtime ZIP + SHA-256
+$pluginZipName = "$hostBrandId-plugin-$pluginBrandId-$Version-win-x64.zip"
 $pluginZipPath = Join-Path $distDir $pluginZipName
 $pluginShaPath = "$pluginZipPath.sha256"
 if (Test-Path -LiteralPath $pluginZipPath) {
@@ -70,7 +89,7 @@ Compress-Archive -Path (Join-Path $tempStage "*") -DestinationPath $pluginZipPat
 $sha = (Get-FileHash -LiteralPath $pluginZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath $pluginShaPath -Value "$sha  $pluginZipName" -Encoding ASCII
 
-# Sync staged files into standalone dist\ProcBridge (skip locked driver files whose SHA-256 already matches)
+# Sync staged files into standalone dist\<PluginAppName> (skip locked driver files whose SHA-256 already matches)
 New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 Get-ChildItem -LiteralPath $tempStage -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($tempStage.Length).TrimStart('\', '/')

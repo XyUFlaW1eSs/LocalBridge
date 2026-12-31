@@ -1,6 +1,6 @@
 param(
-    [string]$Output = "dist\ProcBridge\procbridge.exe",
-    [string]$Version = "0.1.0",
+    [string]$Output = "dist\PrismFlow\prismflow.exe",
+    [string]$Version = "0.5.0",
     [string]$AppName = "",
     [switch]$HideConsole,
     [switch]$SkipTests

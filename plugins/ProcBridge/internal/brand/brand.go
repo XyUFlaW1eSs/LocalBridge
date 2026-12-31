@@ -36,14 +36,14 @@ func Default() Brand {
 	var b Brand
 	if err := json.Unmarshal(defaultBrandJSON, &b); err != nil {
 		b = Brand{
-			ID:            "procbridge",
-			AppName:       "ProcBridge",
-			DisplayNameZH: "ProcBridge 进程代理",
-			DisplayNameEN: "ProcBridge Process Proxy",
+			ID:            "prismflow",
+			AppName:       "PrismFlow",
+			DisplayNameZH: "PrismFlow 进程代理",
+			DisplayNameEN: "PrismFlow Process Proxy",
 			DescriptionZH: "轻量级 Windows 进程级透明代理工具",
 			DescriptionEN: "Lightweight Windows per-process transparent proxy",
-			AutostartKey:  "ProcBridge",
-			DataDirName:   "ProcBridge",
+			AutostartKey:  "PrismFlow",
+			DataDirName:   "PrismFlow",
 		}
 	}
 	b = Merge(b, Brand{
@@ -87,10 +87,10 @@ func Merge(base, override Brand) Brand {
 // Normalize ensures derived fallback fields are populated when omitted.
 func Normalize(b Brand) Brand {
 	if strings.TrimSpace(b.ID) == "" {
-		b.ID = "procbridge"
+		b.ID = "prismflow"
 	}
 	if strings.TrimSpace(b.AppName) == "" {
-		b.AppName = "ProcBridge"
+		b.AppName = "PrismFlow"
 	}
 	if strings.TrimSpace(b.DisplayNameZH) == "" {
 		b.DisplayNameZH = b.AppName

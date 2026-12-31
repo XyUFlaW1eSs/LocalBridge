@@ -226,10 +226,14 @@ func (c *HTTPClient) readToken() string {
 				return tok
 			}
 		}
-		// Fallback to legacy %APPDATA%\ProcBridge\api.token if an already-running instance uses it.
+		// Fallback to standalone %APPDATA%\PrismFlow or legacy %APPDATA%\ProcBridge if an external instance uses it.
 		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-			if raw, err := os.ReadFile(filepath.Join(cfgDir, "ProcBridge", "api.token")); err == nil {
-				return strings.TrimSpace(string(raw))
+			for _, fallbackName := range []string{"PrismFlow", "ProcBridge"} {
+				if raw, err := os.ReadFile(filepath.Join(cfgDir, fallbackName, "api.token")); err == nil {
+					if tok := strings.TrimSpace(string(raw)); tok != "" {
+						return tok
+					}
+				}
 			}
 		}
 		return ""

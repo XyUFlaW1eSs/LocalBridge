@@ -63,6 +63,17 @@ Assert-SafeVersionComponent -Value $brandId -Label "BrandID"
 $mainExeName = "$brandId.exe"
 $serviceExeName = "prismdock-service.exe"
 
+# Load PrismFlow plugin brand metadata from plugins/ProcBridge/brand.json
+$pfBrandId = "prismflow"
+$pfAppName = "PrismFlow"
+$pfBrandFile = Join-Path $repositoryRoot "plugins\ProcBridge\brand.json"
+if (Test-Path -LiteralPath $pfBrandFile -PathType Leaf) {
+    $pfJson = Get-Content -LiteralPath $pfBrandFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($pfJson.id) { $pfBrandId = "$($pfJson.id)".Trim().ToLowerInvariant() }
+    if ($pfJson.app_name) { $pfAppName = "$($pfJson.app_name)".Trim() }
+}
+Assert-SafeVersionComponent -Value $pfBrandId -Label "PrismFlowBrandID"
+
 $Version = Resolve-EnvFallback -ExplicitValue $Version -EnvNames @("PRISMDOCK_VERSION", "LOCALBRIDGE_VERSION", "VERSION")
 if ([string]::IsNullOrWhiteSpace($Version)) {
     throw "Version is required. Set environment variable PRISMDOCK_VERSION / LOCALBRIDGE_VERSION (or VERSION), or pass -Version <version>."
@@ -85,28 +96,37 @@ $buildFullAndManifest = -not $LiteOnly.IsPresent
 if ($buildFullAndManifest -and -not $hasRuntimeSource -and -not $hasPluginZip) {
     $discoveredZip = $null
     if (Test-Path -LiteralPath $distRoot -PathType Container) {
+        $airdropPatterns = @(
+            "$brandId-plugin-airdrop-*-win-x64.zip",
+            "localbridge-plugin-airdrop-*-win-x64.zip"
+        )
         if (-not [string]::IsNullOrWhiteSpace($AirDropRuntimeVersion)) {
-            $exactCandidate = Join-Path $distRoot "localbridge-plugin-airdrop-$AirDropRuntimeVersion-win-x64.zip"
-            if (Test-Path -LiteralPath $exactCandidate -PathType Leaf) {
-                $discoveredZip = Get-Item -LiteralPath $exactCandidate
+            foreach ($prefix in @($brandId, "localbridge")) {
+                $exactCandidate = Join-Path $distRoot "$prefix-plugin-airdrop-$AirDropRuntimeVersion-win-x64.zip"
+                if (Test-Path -LiteralPath $exactCandidate -PathType Leaf) {
+                    $discoveredZip = Get-Item -LiteralPath $exactCandidate
+                    break
+                }
             }
         }
         if ($null -eq $discoveredZip) {
-            $discoveredZip = Get-ChildItem -LiteralPath $distRoot -Filter "localbridge-plugin-airdrop-*-win-x64.zip" -File -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTimeUtc -Descending |
-                Select-Object -First 1
+            foreach ($pat in $airdropPatterns) {
+                $found = Get-ChildItem -LiteralPath $distRoot -Filter $pat -File -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTimeUtc -Descending |
+                    Select-Object -First 1
+                if ($null -ne $found) {
+                    $discoveredZip = $found
+                    break
+                }
+            }
         }
     }
     if ($null -ne $discoveredZip) {
         $AirDropPluginZip = $discoveredZip.FullName
         $hasPluginZip = $true
-        if ([string]::IsNullOrWhiteSpace($AirDropRuntimeVersion) -and
-            $discoveredZip.Name -match '^localbridge-plugin-airdrop-(.+)-win-x64\.zip$') {
-            $AirDropRuntimeVersion = $Matches[1]
-        }
         Write-Host "Auto-discovered AirDrop plugin archive: $AirDropPluginZip"
     } else {
-        throw "Full release requires plugin runtime input, but neither AirDropRuntimeSource nor AirDropPluginZip was provided (and no localbridge-plugin-airdrop-*-win-x64.zip was found in dist/)."
+        throw "Full release requires plugin runtime input, but neither AirDropRuntimeSource nor AirDropPluginZip was provided (and no $brandId-plugin-airdrop-*-win-x64.zip was found in dist/)."
     }
 }
 
@@ -393,7 +413,7 @@ if (-not $SkipSetup -and $null -ne $setupStubPath) {
 }
 
 if ($buildFullAndManifest) {
-    $pluginAssetName = "localbridge-plugin-airdrop-$effectiveRuntimeVersion-win-x64.zip"
+    $pluginAssetName = "$brandId-plugin-airdrop-$effectiveRuntimeVersion-win-x64.zip"
     $pluginChecksumName = "$pluginAssetName.sha256"
     $pluginAssetPath = Assert-ExactDistTarget (Join-Path $distRoot $pluginAssetName) $pluginAssetName
     $pluginChecksumPath = Assert-ExactDistTarget (Join-Path $distRoot $pluginChecksumName) $pluginChecksumName
@@ -466,13 +486,13 @@ if ($buildFullAndManifest) {
     New-Item -ItemType Directory -Path $airdropDest -Force | Out-Null
     Expand-ZipSafely -ZipPath $pluginAssetPath -DestDir $airdropDest
 
-    # Bundle ProcBridge (PrismFlow) plugin archive (auto-build or auto-discover in dist/)
-    $pbZipPath = Resolve-EnvFallback -ExplicitValue $ProcBridgePluginZip -EnvNames @("LOCALBRIDGE_PROCBRIDGE_PLUGIN_ZIP", "PROCBRIDGE_PLUGIN_ZIP")
+    # Bundle PrismFlow plugin archive (auto-build or auto-discover in dist/)
+    $pbZipPath = Resolve-EnvFallback -ExplicitValue $ProcBridgePluginZip -EnvNames @("PRISMDOCK_PRISMFLOW_PLUGIN_ZIP", "LOCALBRIDGE_PROCBRIDGE_PLUGIN_ZIP", "PROCBRIDGE_PLUGIN_ZIP")
     if ([string]::IsNullOrWhiteSpace($pbZipPath)) {
         $pbPkgScript = Join-Path $repositoryRoot "plugins\ProcBridge\scripts\package.ps1"
         if (Test-Path -LiteralPath $pbPkgScript -PathType Leaf) {
             & $pbPkgScript -Version $Version
-            $builtPBZip = Join-Path $repositoryRoot "plugins\ProcBridge\dist\localbridge-plugin-procbridge-$Version-win-x64.zip"
+            $builtPBZip = Join-Path $repositoryRoot "plugins\ProcBridge\dist\$brandId-plugin-$pfBrandId-$Version-win-x64.zip"
             if (Test-Path -LiteralPath $builtPBZip -PathType Leaf) {
                 $targetPBZip = Join-Path $distRoot (Split-Path -Leaf $builtPBZip)
                 Copy-Item -LiteralPath $builtPBZip -Destination $targetPBZip -Force
@@ -483,29 +503,29 @@ if ($buildFullAndManifest) {
         }
     }
     if ([string]::IsNullOrWhiteSpace($pbZipPath) -and (Test-Path -LiteralPath $distRoot -PathType Container)) {
-        $discoveredPB = Get-ChildItem -LiteralPath $distRoot -Filter "localbridge-plugin-procbridge-*-win-x64.zip" -File -ErrorAction SilentlyContinue |
+        $discoveredPB = Get-ChildItem -LiteralPath $distRoot -Filter "$brandId-plugin-$pfBrandId-*-win-x64.zip" -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTimeUtc -Descending |
             Select-Object -First 1
         if ($null -ne $discoveredPB) {
             $pbZipPath = $discoveredPB.FullName
-            Write-Host "Auto-discovered ProcBridge plugin archive: $pbZipPath"
+            Write-Host "Auto-discovered $pfAppName plugin archive: $pbZipPath"
         }
     }
     $pbManifestEntry = $null
     if (-not [string]::IsNullOrWhiteSpace($pbZipPath) -and (Test-Path -LiteralPath $pbZipPath -PathType Leaf)) {
         $pbItem = Get-Item -LiteralPath $pbZipPath
-        $pbDest = Join-Path $fullRoot "plugins\procbridge"
+        $pbDest = Join-Path $fullRoot "plugins\$pfBrandId"
         New-Item -ItemType Directory -Path $pbDest -Force | Out-Null
         Expand-ZipSafely -ZipPath $pbItem.FullName -DestDir $pbDest
         $pbHash = (Get-FileHash -LiteralPath $pbItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $pbVer = $Version
-        if ($pbItem.Name -match '^localbridge-plugin-procbridge-(.+)-win-x64\.zip$') {
+        if ($pbItem.Name -match "^$([regex]::Escape($brandId))-plugin-$([regex]::Escape($pfBrandId))-(.+)-win-x64\.zip$") {
             $pbVer = $Matches[1]
         }
         $pbManifestEntry = [ordered]@{
             id              = "procbridge"
-            name            = "PrismFlow"
-            display_name    = "PrismFlow"
+            name            = $pfAppName
+            display_name    = $pfAppName
             category        = "network"
             description     = "Lightweight Windows per-process transparent proxy (WinDivert + Fake-IP DNS + SNI) for Clash without TUN mode."
             runtime_kind    = "sidecar_binary"

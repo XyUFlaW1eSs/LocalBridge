@@ -94,7 +94,7 @@ func (m *Module) effectiveDataDir() string {
 	dir := strings.TrimSpace(m.cfg.DataDirName)
 	unified := m.unifiedDataDir
 	m.mu.RUnlock()
-	if unified != "" && (dir == "" || strings.EqualFold(dir, "ProcBridge")) {
+	if unified != "" && (dir == "" || strings.EqualFold(dir, "PrismFlow") || strings.EqualFold(dir, "ProcBridge")) {
 		return unified
 	}
 	return dir

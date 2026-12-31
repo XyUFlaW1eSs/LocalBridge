@@ -23,7 +23,7 @@ func DefaultPluginConfig() PluginConfig {
 		RuntimeDir:       "",
 		AutoStartSidecar: true,
 		StopOnDisable:    true,
-		DataDirName:      "ProcBridge",
+		DataDirName:      "PrismFlow",
 	}
 }
 
